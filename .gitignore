@@ -12,6 +12,7 @@ build/
 *.log
 bin/
 *~
+live-evidence.json
 
 # Environment & secrets
 .env

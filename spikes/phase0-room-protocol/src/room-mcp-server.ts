@@ -1,0 +1,356 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { ForbiddenWriteError, RoomStore, wrapUntrustedRepoData } from './room-store.ts';
+import { RoomObserver } from './observer.ts';
+import type { ArtifactKind, MessageMode, RoleId, TaskStep } from './types.ts';
+
+function parseArgs(argv: string[]): { dbPath: string; role: RoleId; repoRoot: string | null } {
+  let dbPath = '';
+  let role: RoleId = 'lead';
+  let repoRoot: string | null = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--db' && argv[i + 1]) {
+      dbPath = argv[i + 1];
+      i += 1;
+    } else if (argv[i] === '--role' && argv[i + 1]) {
+      role = argv[i + 1] as RoleId;
+      i += 1;
+    } else if (argv[i] === '--repo-root' && argv[i + 1]) {
+      repoRoot = argv[i + 1];
+      i += 1;
+    }
+  }
+  if (!dbPath) {
+    throw new Error('Missing required argument: --db <path-to-room.db>');
+  }
+  return { dbPath, role, repoRoot };
+}
+
+const TOOLS = [
+  {
+    name: 'room_read_board',
+    description: 'Read messages from the shared Blackboard room (public board or a focused thread).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        thread_id: { type: 'string', description: 'Optional thread id (default: all threads, or "public").' },
+        since_id: { type: 'number', description: 'Only messages with id > since_id.' },
+        limit: { type: 'number', description: 'Max messages to return (default 30).' },
+      },
+    },
+  },
+  {
+    name: 'room_post',
+    description: 'Post a structured message to the shared Blackboard room (handoff, query, answer, status, decision).',
+    inputSchema: {
+      type: 'object',
+      required: ['target_role', 'mode', 'body'],
+      properties: {
+        thread_id: { type: 'string' },
+        target_role: { type: 'string', description: 'Target role id or "all".' },
+        mode: { type: 'string', enum: ['handoff', 'query', 'answer', 'status', 'decision'] },
+        body: { type: 'string' },
+        evidence_refs: { type: 'array', items: { type: 'string' } },
+      },
+    },
+  },
+  {
+    name: 'room_open_debate',
+    description: 'Open a focused debate thread ONLY when a concrete conflict/challenge exists.',
+    inputSchema: {
+      type: 'object',
+      required: ['debate_id', 'topic', 'conflict_summary', 'evidence_refs'],
+      properties: {
+        debate_id: { type: 'string' },
+        topic: { type: 'string' },
+        conflict_summary: { type: 'string' },
+        evidence_refs: { type: 'array', items: { type: 'string' } },
+      },
+    },
+  },
+  {
+    name: 'room_debate_reply',
+    description: 'Reply to an open debate thread with concrete evidence references. Observer tracks progress.',
+    inputSchema: {
+      type: 'object',
+      required: ['debate_id', 'body'],
+      properties: {
+        debate_id: { type: 'string' },
+        body: { type: 'string' },
+        evidence_refs: { type: 'array', items: { type: 'string' } },
+      },
+    },
+  },
+  {
+    name: 'artifact_read',
+    description: 'Read a versioned artifact from the shared room store.',
+    inputSchema: {
+      type: 'object',
+      required: ['key'],
+      properties: {
+        key: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'artifact_write',
+    description: 'Write a versioned artifact (strictly role-scoped; unauthorized kinds return ERR_FORBIDDEN_WRITE).',
+    inputSchema: {
+      type: 'object',
+      required: ['key', 'kind', 'content'],
+      properties: {
+        key: { type: 'string' },
+        kind: {
+          type: 'string',
+          enum: [
+            'spec_rules',
+            'boundary_findings',
+            'audit_findings',
+            'generated_tests',
+            'optimized_tests',
+            'baseline_metrics',
+            'benchmark_metrics',
+            'verified_bugs',
+            'decision_log',
+          ],
+        },
+        content: { type: 'object' },
+      },
+    },
+  },
+  {
+    name: 'task_checkpoint',
+    description: 'Persist durable Task Ledger checkpoint so hot-swapped providers continue with zero context loss.',
+    inputSchema: {
+      type: 'object',
+      required: ['task_id', 'status', 'goal', 'completed_steps', 'current_step', 'remaining_steps'],
+      properties: {
+        task_id: { type: 'string' },
+        status: { type: 'string', enum: ['pending', 'in_progress', 'waiting', 'completed'] },
+        goal: { type: 'string' },
+        completed_steps: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['step'],
+            properties: {
+              step: { type: 'string' },
+              evidence: { type: 'string' },
+            },
+          },
+        },
+        current_step: { type: 'string' },
+        remaining_steps: { type: 'array', items: { type: 'string' } },
+        open_questions: { type: 'array', items: { type: 'string' } },
+        waiting_for_artifact: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'repo_read_untrusted',
+    description: 'Read a file from the inspected target repository wrapped in an untrusted_repo_data security envelope.',
+    inputSchema: {
+      type: 'object',
+      required: ['relative_path'],
+      properties: {
+        relative_path: { type: 'string' },
+      },
+    },
+  },
+];
+
+function sendJson(msg: Record<string, unknown>): void {
+  process.stdout.write(`${JSON.stringify(msg)}\n`);
+}
+
+function handleToolCall(
+  store: RoomStore,
+  observer: RoomObserver,
+  role: RoleId,
+  repoRoot: string | null,
+  name: string,
+  args: Record<string, unknown>
+): { content: Array<{ type: 'text'; text: string }>; isError?: boolean } {
+  try {
+    if (name === 'room_read_board') {
+      const messages = store.readMessages({
+        threadId: typeof args.thread_id === 'string' ? args.thread_id : undefined,
+        sinceId: typeof args.since_id === 'number' ? args.since_id : 0,
+        limit: typeof args.limit === 'number' ? args.limit : 30,
+      });
+      return { content: [{ type: 'text', text: JSON.stringify({ role, messages }, null, 2) }] };
+    }
+
+    if (name === 'room_post') {
+      const mode = String(args.mode) as MessageMode;
+      if (mode === 'decision' && role !== 'lead') {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `ERR_FORBIDDEN_WRITE: Only 'lead' can post mode='decision' (caller: ${role}).` }],
+        };
+      }
+      const msg = store.postMessage({
+        threadId: typeof args.thread_id === 'string' ? args.thread_id : 'public',
+        senderRole: role,
+        targetRole: String(args.target_role) as RoleId | 'all',
+        mode,
+        body: String(args.body),
+        evidenceRefs: Array.isArray(args.evidence_refs) ? args.evidence_refs.map(String) : [],
+      });
+      return { content: [{ type: 'text', text: JSON.stringify({ ok: true, message: msg }) }] };
+    }
+
+    if (name === 'room_open_debate') {
+      const debate = store.createDebate({
+        id: String(args.debate_id),
+        topic: String(args.topic),
+        openedBy: role,
+        conflictSummary: String(args.conflict_summary),
+        evidenceRefs: Array.isArray(args.evidence_refs) ? args.evidence_refs.map(String) : [],
+      });
+      return { content: [{ type: 'text', text: JSON.stringify({ ok: true, debate }) }] };
+    }
+
+    if (name === 'room_debate_reply') {
+      const result = observer.recordDebateReply({
+        debateId: String(args.debate_id),
+        senderRole: role,
+        body: String(args.body),
+        evidenceRefs: Array.isArray(args.evidence_refs) ? args.evidence_refs.map(String) : [],
+      });
+      return { content: [{ type: 'text', text: JSON.stringify({ ok: true, ...result }) }] };
+    }
+
+    if (name === 'artifact_read') {
+      const art = store.readArtifact(String(args.key));
+      return { content: [{ type: 'text', text: JSON.stringify({ found: Boolean(art), artifact: art }) }] };
+    }
+
+    if (name === 'artifact_write') {
+      const art = store.writeArtifact({
+        key: String(args.key),
+        kind: String(args.kind) as ArtifactKind,
+        authorRole: role,
+        content: args.content ?? {},
+      });
+      const woken = observer.resolveWaitingTasksForArtifact(art.key);
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ ok: true, artifact: art, woken_tasks: woken.map((t) => t.task_id) }) }],
+      };
+    }
+
+    if (name === 'task_checkpoint') {
+      const ledger = store.upsertTaskLedger({
+        task_id: String(args.task_id),
+        role_id: role,
+        status: String(args.status) as 'pending' | 'in_progress' | 'waiting' | 'completed',
+        goal: String(args.goal),
+        completed_steps: Array.isArray(args.completed_steps) ? (args.completed_steps as TaskStep[]) : [],
+        current_step: String(args.current_step),
+        remaining_steps: Array.isArray(args.remaining_steps) ? args.remaining_steps.map(String) : [],
+        open_questions: Array.isArray(args.open_questions) ? args.open_questions.map(String) : [],
+        waiting_for_artifact: typeof args.waiting_for_artifact === 'string' ? args.waiting_for_artifact : null,
+      });
+      return { content: [{ type: 'text', text: JSON.stringify({ ok: true, ledger }) }] };
+    }
+
+    if (name === 'repo_read_untrusted') {
+      if (!repoRoot) {
+        return { isError: true, content: [{ type: 'text', text: 'ERR_NO_REPO_ROOT: --repo-root not configured.' }] };
+      }
+      const rel = String(args.relative_path);
+      const resolvedRoot = path.resolve(repoRoot);
+      const target = path.resolve(resolvedRoot, rel);
+      if (!target.startsWith(resolvedRoot)) {
+        return { isError: true, content: [{ type: 'text', text: 'ERR_PATH_TRAVERSAL: Path escapes repo root.' }] };
+      }
+      const raw = fs.readFileSync(target, 'utf8');
+      const envelope = wrapUntrustedRepoData(rel, raw);
+      store.appendEvent('UNTRUSTED_REPO_READ', role, {
+        source_path: rel,
+        injection_signals_detected: envelope.injection_signals_detected,
+      });
+      return { content: [{ type: 'text', text: JSON.stringify(envelope, null, 2) }] };
+    }
+
+    return { isError: true, content: [{ type: 'text', text: `Unknown tool: ${name}` }] };
+  } catch (err) {
+    if (err instanceof ForbiddenWriteError) {
+      return { isError: true, content: [{ type: 'text', text: err.message }] };
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    return { isError: true, content: [{ type: 'text', text: `ERR_TOOL_EXEC: ${message}` }] };
+  }
+}
+
+function main(): void {
+  const { dbPath, role, repoRoot } = parseArgs(process.argv.slice(2));
+  const store = new RoomStore(dbPath);
+  const observer = new RoomObserver(store);
+
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', (line) => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('Content-Length:')) return;
+    let req: { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
+    try {
+      req = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+
+    const id = req.id;
+    const method = req.method ?? '';
+
+    if (method === 'initialize') {
+      sendJson({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: '2024-11-05',
+          capabilities: { tools: {} },
+          serverInfo: { name: 'didyoutestthis-room-mcp', version: '0.1.0' },
+        },
+      });
+      return;
+    }
+
+    if (method === 'notifications/initialized') {
+      return;
+    }
+
+    if (method === 'ping') {
+      sendJson({ jsonrpc: '2.0', id, result: {} });
+      return;
+    }
+
+    if (method === 'tools/list') {
+      sendJson({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
+      return;
+    }
+
+    if (method === 'tools/call') {
+      const params = req.params ?? {};
+      const toolName = String(params.name ?? '');
+      const toolArgs = (params.arguments ?? {}) as Record<string, unknown>;
+      const result = handleToolCall(store, observer, role, repoRoot, toolName, toolArgs);
+      sendJson({ jsonrpc: '2.0', id, result });
+      return;
+    }
+
+    if (id !== undefined && id !== null) {
+      sendJson({
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32601, message: `Method not found: ${method}` },
+      });
+    }
+  });
+
+  rl.on('close', () => {
+    store.close();
+  });
+}
+
+main();

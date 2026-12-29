@@ -1,0 +1,10 @@
+{
+  "name": "@didyoutestthis/phase0-room-protocol",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/phase0.test.ts",
+    "live": "node src/run-live-experiments.ts"
+  }
+}
