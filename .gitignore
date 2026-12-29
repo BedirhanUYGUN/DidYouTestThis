@@ -1,0 +1,25 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+build/
+.turbo/
+
+# Local runtime, session state & scratch binaries
+.dytt/
+*.db
+*.db-wal
+*.db-shm
+*.log
+bin/
+*~
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
