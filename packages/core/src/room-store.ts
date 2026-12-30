@@ -87,9 +87,26 @@ export class RoomStore {
   constructor(dbPath: string) {
     this.dbPath = dbPath;
     this.db = new DatabaseSync(dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL;');
+    // busy_timeout MUST be set BEFORE journal_mode = WAL to prevent concurrent startup SQLITE_BUSY races.
     this.db.exec('PRAGMA busy_timeout = 5000;');
-    this.initSchema();
+    this.initWithRetry();
+  }
+
+  private initWithRetry(): void {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      try {
+        this.db.exec('PRAGMA journal_mode = WAL;');
+        this.initSchema();
+        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!/locked|busy/i.test(msg) || attempt === 5) {
+          throw err;
+        }
+        // Short synchronous backoff using Atomics.wait on a disposable buffer
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30 * (attempt + 1));
+      }
+    }
   }
 
   private initSchema(): void {

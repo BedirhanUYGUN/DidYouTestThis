@@ -19,8 +19,9 @@ function createTempDir(prefix: string): string {
 class McpTestClient {
   private child: ReturnType<typeof spawn>;
   private nextId = 1;
-  private pending = new Map<number, (msg: Record<string, unknown>) => void>();
+  private pending = new Map<number, { resolve: (msg: Record<string, unknown>) => void; reject: (err: Error) => void }>();
   private buffer = '';
+  private stderrBuf = '';
 
   constructor(dbPath: string, role: string, repoRoot?: string) {
     const args = [MCP_SERVER_PATH, '--db', dbPath, '--role', role];
@@ -28,6 +29,16 @@ class McpTestClient {
     this.child = spawn(process.execPath, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+    });
+    this.child.stderr?.on('data', (chunk) => {
+      this.stderrBuf += chunk.toString('utf8');
+    });
+    this.child.on('exit', (code) => {
+      if (this.pending.size > 0) {
+        const err = new Error(`MCP child exited prematurely (code=${code}): ${this.stderrBuf.trim()}`);
+        for (const p of this.pending.values()) p.reject(err);
+        this.pending.clear();
+      }
     });
     this.child.stdout?.on('data', (chunk) => {
       this.buffer += chunk.toString('utf8');
@@ -38,10 +49,10 @@ class McpTestClient {
         if (line) {
           const parsed = JSON.parse(line) as Record<string, unknown>;
           const id = Number(parsed.id);
-          const resolver = this.pending.get(id);
-          if (resolver) {
+          const entry = this.pending.get(id);
+          if (entry) {
             this.pending.delete(id);
-            resolver(parsed);
+            entry.resolve(parsed);
           }
         }
         idx = this.buffer.indexOf('\n');
@@ -52,10 +63,19 @@ class McpTestClient {
   request(method: string, params?: Record<string, unknown>): Promise<Record<string, unknown>> {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`MCP timeout for ${method}`)), 5000);
-      this.pending.set(id, (msg) => {
-        clearTimeout(timer);
-        resolve(msg);
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`MCP timeout for ${method}. stderr: ${this.stderrBuf.trim()}`));
+      }, 5000);
+      this.pending.set(id, {
+        resolve: (msg) => {
+          clearTimeout(timer);
+          resolve(msg);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
       });
       this.child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params: params ?? {} })}\n`);
     });
