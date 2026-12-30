@@ -10,9 +10,19 @@ import {
 import type { GateDecision, GateId, ProviderKind, RoleBinding, RoleId } from '../../core/src/index.ts';
 import { discoverWorkspace } from '../../discovery/src/index.ts';
 import { buildSystemGraph } from '../../graph-engine/src/index.ts';
-import { detectInstalledProviders } from '../../providers/src/index.ts';
+import {
+  detectInstalledProviders,
+  listOpenCodeGoModels,
+  runClaudeWithRoomMcp,
+  runCodexWithRoomMcp,
+  runOpenCodeWithRoomMcp,
+} from '../../providers/src/index.ts';
 import type { LocalProviderProbe } from '../../providers/src/index.ts';
 import { WEB_UI_PUBLIC_DIR } from '../../web-ui/src/index.ts';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOM_MCP_SERVER_PATH = path.resolve(__dirname, '../../room-mcp/src/server.ts');
 
 const ALL_ROLES: RoleId[] = [
   'lead',
@@ -140,8 +150,27 @@ export async function createDashboardServer(opts: DashboardServerOptions): Promi
   };
 
   let cachedProviders: LocalProviderProbe[] = [];
+  let openCodeGoModels: string[] = [
+    'opencode-go/deepseek-v4.1-flash-fast',
+    'opencode-go/claude-haiku-5-5',
+    'opencode-go/gemini-4-argon',
+    'opencode-go/kimi-k3.1-pro-fast',
+    'opencode-go/glm-5.4',
+  ];
   if (!opts.skipProviderProbe) {
-    cachedProviders = await detectInstalledProviders();
+    const [probes, models] = await Promise.all([detectInstalledProviders(), listOpenCodeGoModels()]);
+    cachedProviders = probes;
+    openCodeGoModels = models;
+  }
+
+  // Default every unbound role to OpenCode Go (user preference) on first launch
+  const defaultModel = openCodeGoModels.includes('opencode-go/deepseek-v4.1-flash-fast')
+    ? 'opencode-go/deepseek-v4.1-flash-fast'
+    : (openCodeGoModels[0] ?? 'opencode-go/deepseek-v4.1-flash-fast');
+  for (const role of ALL_ROLES) {
+    if (!store.getProviderBinding(role)) {
+      store.setProviderBinding(role, 'opencode-go', defaultModel);
+    }
   }
 
   if (opts.initialRepoPaths && opts.initialRepoPaths.length > 0) {
@@ -164,6 +193,7 @@ export async function createDashboardServer(opts: DashboardServerOptions): Promi
       approvals: store.listApprovals(),
       provider_bindings: bindings,
       providers_installed: cachedProviders,
+      opencode_go_models: openCodeGoModels,
       discovery: discArt ? JSON.parse(discArt.content_json) : null,
       graph: graphArt ? JSON.parse(graphArt.content_json) : null,
       benchmark: benchArt ? JSON.parse(benchArt.content_json) : null,
@@ -265,6 +295,7 @@ export async function createDashboardServer(opts: DashboardServerOptions): Promi
       if (method === 'POST' && pathname === '/api/room/message') {
         const body = await readJsonBody(req);
         const text = String(body.body ?? '').trim();
+        const invokeLead = Boolean(body.invoke_lead);
         if (!text) {
           sendJson(res, 400, { error: 'Mesaj boş olamaz.' });
           return;
@@ -277,7 +308,70 @@ export async function createDashboardServer(opts: DashboardServerOptions): Promi
           evidenceRefs: ['user://chat'],
         });
         broadcastUpdate('room_message');
-        sendJson(res, 200, { ok: true, message: msg });
+
+        let leadReply: { ok: boolean; provider: string; model: string; duration_ms: number; error?: string } | null = null;
+        if (invokeLead) {
+          const leadBinding = store.getProviderBinding('lead') ?? {
+            role_id: 'lead' as RoleId,
+            provider: 'opencode-go' as ProviderKind,
+            model: defaultModel,
+            updated_at: new Date().toISOString(),
+          };
+          const discArt = store.readArtifact('workspace:discovery');
+          const repoRoots = discArt
+            ? ((JSON.parse(discArt.content_json) as { repos?: Array<{ root_path: string }> }).repos ?? []).map((r) => r.root_path)
+            : [];
+          const leadPrompt = [
+            'Sen DidYouTestThis platformunun LEAD asistanısın. Kullanıcıyla sade, net Türkçe konuş.',
+            'Kurallar: Asla PR/branch açma, üretim kodunu değiştirme, metrik uydurma. Önce `room` MCP araçlarıyla `gate_status` ve `graph_query(mode="summary")` bilgilerine bak.',
+            `Kullanıcının son mesajı: "${text}"`,
+            'Kullanıcının sorusunu net yanıtla ve yanıtını `room_post` (target_role="all", mode="answer") ile odaya yaz.',
+          ].join('\n');
+
+          const mcp = {
+            serverScriptPath: ROOM_MCP_SERVER_PATH,
+            dbPath: opts.dbPath,
+            role: 'lead' as RoleId,
+            repoRoots,
+          };
+
+          let resRun;
+          if (leadBinding.provider === 'codex-cli') {
+            resRun = await runCodexWithRoomMcp({
+              mcp,
+              prompt: leadPrompt,
+              model: leadBinding.model === 'codex-default' ? undefined : leadBinding.model,
+              cwd: repoRoots[0] ?? process.cwd(),
+              timeoutMs: 90_000,
+            });
+          } else if (leadBinding.provider === 'claude-cli') {
+            resRun = await runClaudeWithRoomMcp({
+              mcp,
+              prompt: leadPrompt,
+              model: leadBinding.model === 'claude-default' ? undefined : leadBinding.model,
+              cwd: repoRoots[0] ?? process.cwd(),
+              timeoutMs: 90_000,
+            });
+          } else {
+            resRun = await runOpenCodeWithRoomMcp({
+              mcp,
+              prompt: leadPrompt,
+              model: leadBinding.model,
+              timeoutMs: 90_000,
+            });
+          }
+
+          leadReply = {
+            ok: resRun.exitCode === 0,
+            provider: leadBinding.provider,
+            model: leadBinding.model,
+            duration_ms: resRun.durationMs,
+            error: resRun.exitCode === 0 ? undefined : resRun.stderr.slice(-300),
+          };
+          broadcastUpdate('lead_replied');
+        }
+
+        sendJson(res, 200, { ok: true, message: msg, lead_reply: leadReply });
         return;
       }
 

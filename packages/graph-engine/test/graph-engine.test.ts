@@ -21,9 +21,10 @@ test('GraphEngine: Detects Billing <-> Login cross-boundary gaps across DB table
 
   try {
     writeTree(billingDir, {
-      'docs/spec.md': '# Billing Spec\n- BR-14: subscriptions table must reflect 7-day grace period.\n',
+      'docs/spec.md': '# Billing Spec\n- BR-14: subscriptions table must reflect 7-day grace period.\n- FR-1.1: Billing writes must be audited.\n',
       'migrations/001.sql': 'CREATE TABLE subscriptions (id INT, user_id INT, is_premium BOOLEAN);\n',
       'src/subscribe.ts': [
+        'const selectLabel = "SELECT from const should not become table:const";',
         'app.post("/api/billing/subscribe", async (req, res) => {',
         '  await db.query("UPDATE subscriptions SET status = \'active\'");',
         '  const is_premium = true;',
@@ -51,7 +52,8 @@ test('GraphEngine: Detects Billing <-> Login cross-boundary gaps across DB table
 
     assert.ok(graph1.summary.db_tables >= 1);
     assert.ok(graph1.summary.event_topics >= 1);
-    assert.ok(graph1.summary.spec_rules >= 1);
+    assert.ok(graph1.summary.spec_rules >= 2, 'Must detect both BR-14 and FR-1.1 rules');
+    assert.ok(!graph1.nodes.some((n) => n.id === 'table:const'), 'Reserved JS keyword const must never become a DB table');
 
     const gapBoundaries = graph1.cross_boundary_gaps.map((g) => g.boundary_node);
     assert.ok(gapBoundaries.includes('table:subscriptions'), 'Must catch Billing -> Auth DB table gap');

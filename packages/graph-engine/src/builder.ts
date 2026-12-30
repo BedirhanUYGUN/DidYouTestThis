@@ -72,10 +72,23 @@ export interface SystemGraph {
   };
 }
 
+const RESERVED_TABLE_WORDS = new Set([
+  'const', 'let', 'var', 'function', 'class', 'return', 'import', 'export', 'from', 'join',
+  'select', 'where', 'set', 'values', 'into', 'table', 'type', 'interface', 'string', 'number',
+  'boolean', 'null', 'undefined', 'true', 'false', 'new', 'async', 'await', 'try', 'catch',
+  'if', 'else', 'for', 'while', 'switch', 'case', 'default', 'this', 'super', 'void', 'any',
+]);
+
 function normalizeTableName(raw: string): string {
   const cleaned = raw.trim().replace(/^["'`]|["'`]$/g, '').toLowerCase();
   const parts = cleaned.split('.');
   return parts[parts.length - 1] ?? cleaned;
+}
+
+function isValidTableIdentifier(name: string): boolean {
+  if (!name || name.length < 2 || name.length > 60) return false;
+  if (!/^[a-z][a-z0-9_]*$/.test(name)) return false;
+  return !RESERVED_TABLE_WORDS.has(name);
 }
 
 function singularOrPluralAliases(table: string): string[] {
@@ -211,38 +224,46 @@ export function buildSystemGraph(repos: RepoDiscovery[]): SystemGraph {
         const sqlWrite = line.match(/\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+([A-Za-z0-9_."`]+)/i);
         if (sqlWrite) {
           const tbl = normalizeTableName(sqlWrite[1]);
-          knownTables.add(tbl);
-          const tblId = `table:${tbl}`;
-          addNode({ id: tblId, layer: 'data', kind: 'db_table', repo: 'shared', label: tbl });
-          addEdge({ from: modId, to: tblId, kind: 'WRITES_DATA', repo: repo.name, file: `${repo.name}/${rel}`, line: lineNo });
+          if (isValidTableIdentifier(tbl)) {
+            knownTables.add(tbl);
+            const tblId = `table:${tbl}`;
+            addNode({ id: tblId, layer: 'data', kind: 'db_table', repo: 'shared', label: tbl });
+            addEdge({ from: modId, to: tblId, kind: 'WRITES_DATA', repo: repo.name, file: `${repo.name}/${rel}`, line: lineNo });
+          }
         }
 
         const ormWrite = line.match(/\b(?:prisma|db)\.([A-Za-z0-9_]+)\.(?:create|update|upsert|delete|insert)\b/i);
         if (ormWrite) {
           const tbl = normalizeTableName(ormWrite[1]);
-          knownTables.add(tbl);
-          const tblId = `table:${tbl}`;
-          addNode({ id: tblId, layer: 'data', kind: 'db_table', repo: 'shared', label: tbl });
-          addEdge({ from: modId, to: tblId, kind: 'WRITES_DATA', repo: repo.name, file: `${repo.name}/${rel}`, line: lineNo });
+          if (isValidTableIdentifier(tbl)) {
+            knownTables.add(tbl);
+            const tblId = `table:${tbl}`;
+            addNode({ id: tblId, layer: 'data', kind: 'db_table', repo: 'shared', label: tbl });
+            addEdge({ from: modId, to: tblId, kind: 'WRITES_DATA', repo: repo.name, file: `${repo.name}/${rel}`, line: lineNo });
+          }
         }
 
         // SQL & ORM DB Reads
         const sqlRead = line.match(/\b(?:FROM|JOIN)\s+([A-Za-z0-9_."`]+)/i);
         if (sqlRead && /\bSELECT\b/i.test(line)) {
           const tbl = normalizeTableName(sqlRead[1]);
-          knownTables.add(tbl);
-          const tblId = `table:${tbl}`;
-          addNode({ id: tblId, layer: 'data', kind: 'db_table', repo: 'shared', label: tbl });
-          addEdge({ from: modId, to: tblId, kind: 'READS_DATA', repo: repo.name, file: `${repo.name}/${rel}`, line: lineNo });
+          if (isValidTableIdentifier(tbl)) {
+            knownTables.add(tbl);
+            const tblId = `table:${tbl}`;
+            addNode({ id: tblId, layer: 'data', kind: 'db_table', repo: 'shared', label: tbl });
+            addEdge({ from: modId, to: tblId, kind: 'READS_DATA', repo: repo.name, file: `${repo.name}/${rel}`, line: lineNo });
+          }
         }
 
         const ormRead = line.match(/\b(?:prisma|db)\.([A-Za-z0-9_]+)\.(?:findUnique|findFirst|findMany|select|get)\b/i);
         if (ormRead) {
           const tbl = normalizeTableName(ormRead[1]);
-          knownTables.add(tbl);
-          const tblId = `table:${tbl}`;
-          addNode({ id: tblId, layer: 'data', kind: 'db_table', repo: 'shared', label: tbl });
-          addEdge({ from: modId, to: tblId, kind: 'READS_DATA', repo: repo.name, file: `${repo.name}/${rel}`, line: lineNo });
+          if (isValidTableIdentifier(tbl)) {
+            knownTables.add(tbl);
+            const tblId = `table:${tbl}`;
+            addNode({ id: tblId, layer: 'data', kind: 'db_table', repo: 'shared', label: tbl });
+            addEdge({ from: modId, to: tblId, kind: 'READS_DATA', repo: repo.name, file: `${repo.name}/${rel}`, line: lineNo });
+          }
         }
 
         // Shared auth / subscription claims (e.g., jwt/user plan_tier, is_premium, subscription_status, grace_until)
@@ -264,7 +285,7 @@ export function buildSystemGraph(repos: RepoDiscovery[]): SystemGraph {
       }
     }
 
-    // Pass 3: Layer 4 Spec rules (BR-*, UC-*, RBAC-*)
+    // Pass 3: Layer 4 Spec rules (BR-*, FR-*, NFR-*, UC-*, RBAC-*, AC-*, REQ-*, GATE-*)
     for (const specRel of repo.spec_files) {
       let text = '';
       try {
@@ -274,7 +295,7 @@ export function buildSystemGraph(repos: RepoDiscovery[]): SystemGraph {
       }
       const lines = text.split(/\r?\n/);
       for (let i = 0; i < lines.length; i += 1) {
-        const m = lines[i].match(/\b((?:BR|UC|RBAC)-\d+)\b/);
+        const m = lines[i].match(/\b((?:BR|FR|NFR|UC|RBAC|AC|REQ|GATE)-\d+(?:\.\d+)?)\b/);
         if (m) {
           const ruleId = m[1].toUpperCase();
           const nodeId = `spec:${ruleId}`;
@@ -283,7 +304,7 @@ export function buildSystemGraph(repos: RepoDiscovery[]): SystemGraph {
             layer: 'spec',
             kind: 'spec_rule',
             repo: repo.name,
-            label: `${ruleId}: ${lines[i].trim().slice(0, 90)}`,
+            label: `${ruleId}: ${lines[i].replace(/^[#*\-\s]+/, '').trim().slice(0, 88)}`,
             file: `${repo.name}/${specRel}`,
             line: i + 1,
           });

@@ -3,6 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { BrokenDocReference, DriftReport, RepoDiscovery } from './scanner.ts';
 
+const DOMAIN_TLDS = /\.(org|com|io|dev|net|ai|gov|edu|tr|md|txt|db|wal|shm)$/i;
+
+function isDomainOrDocFile(ref: string): boolean {
+  return DOMAIN_TLDS.test(ref);
+}
+
 function collectCodeIndex(repos: RepoDiscovery[]): {
   filePaths: Set<string>;
   endpoints: Set<string>;
@@ -137,6 +143,7 @@ export function measureDocCodeDrift(repos: RepoDiscovery[]): DriftReport {
         const looksLikeFilePath = /\.(ts|tsx|js|jsx|py|sql|prisma|json|ya?ml)$/.test(lowerRef) && ref.includes('/');
         const looksLikeSymbol =
           !looksLikeFilePath &&
+          !isDomainOrDocFile(ref) &&
           !ref.includes(' ') &&
           (/^[a-z]+_[a-z0-9_]+$/.test(ref) || /^[a-z]+[A-Z][A-Za-z0-9]+$/.test(ref) || /^[a-z_]+\.[a-z_]+$/.test(ref));
 

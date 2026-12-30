@@ -56,14 +56,14 @@ test('CLI + Web UI Server: Serves HTML/CSS/JS, runs multi-repo /api/scan, approv
     });
     assert.equal(gateRes.status, 200);
 
-    // 4. POST /api/hot-swap swaps gen-integration provider & returns compiled Handoff Capsule
+    // 4. POST /api/hot-swap swaps gen-integration provider to opencode-go & returns compiled Handoff Capsule
     const swapRes = await fetch(`${srv.url}/api/hot-swap`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         role_id: 'gen-integration',
-        provider: 'opencode-run',
-        model: 'opencode-go/deepseek-v4.1-flash-fast',
+        provider: 'opencode-go',
+        model: 'opencode-go/claude-haiku-5-5',
       }),
     });
     assert.equal(swapRes.status, 200);
@@ -75,21 +75,25 @@ test('CLI + Web UI Server: Serves HTML/CSS/JS, runs multi-repo /api/scan, approv
     const msgRes = await fetch(`${srv.url}/api/room/message`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ body: 'Spec klasörü: billing-api/docs' }),
+      body: JSON.stringify({ body: 'Spec klasörü: billing-api/docs', invoke_lead: false }),
     });
     assert.equal(msgRes.status, 200);
 
-    // 6. GET /api/state reflects everything deterministically
+    // 6. GET /api/state reflects default OpenCode Go bindings, OpenCode Go model list, and approved GATE-3
     const stateRes = await fetch(`${srv.url}/api/state`);
     const state = (await stateRes.json()) as {
       oracle_stamp: { approved_at: string | null };
       approvals: unknown[];
-      provider_bindings: unknown[];
+      provider_bindings: Array<{ role_id: string; provider: string; model: string }>;
+      opencode_go_models: string[];
       messages: unknown[];
     };
     assert.ok(state.oracle_stamp.approved_at);
     assert.equal(state.approvals.length, 1);
-    assert.equal(state.provider_bindings.length, 1);
+    assert.equal(state.provider_bindings.length, 8);
+    assert.equal(state.provider_bindings.find((b) => b.role_id === 'lead')?.provider, 'opencode-go');
+    assert.equal(state.provider_bindings.find((b) => b.role_id === 'gen-integration')?.model, 'opencode-go/claude-haiku-5-5');
+    assert.ok(state.opencode_go_models.length >= 1);
     assert.ok(state.messages.length >= 3);
 
     // 7. CLI `scan` command exits 0 cleanly

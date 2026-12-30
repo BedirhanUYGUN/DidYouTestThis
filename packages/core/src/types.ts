@@ -45,11 +45,12 @@ export type GateId = 'GATE-1' | 'GATE-2' | 'GATE-3' | 'GATE-4' | 'GATE-5';
 export type GateDecision = 'approved' | 'rejected' | 'deferred';
 
 export type ProviderKind =
+  | 'opencode-go'
   | 'codex-cli'
-  | 'opencode-acp'
-  | 'opencode-run'
   | 'claude-cli'
   | 'direct-api'
+  | 'opencode-run'
+  | 'opencode-acp'
   | 'scripted';
 
 export type OracleMode = 'SPEC_ONLY' | 'SPEC_WITH_USER_OVERRIDES';

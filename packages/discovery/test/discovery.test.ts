@@ -31,6 +31,7 @@ test('Discovery: Multi-repo scan detects TS + Python stacks, Pre-Flight leaks, a
         '# Billing Spec',
         '- BR-14: `POST /api/billing/subscribe` updates `subscriptions` and sets `grace_until`.',
         '- Legacy endpoint: `DELETE /api/billing/legacy-cancel` in `src/legacy/cancel.ts`.',
+        '- Package index note: `pypi.org` should never be flagged as a code symbol.',
       ].join('\n'),
       'migrations/001_init.sql': 'CREATE TABLE subscriptions (id SERIAL PRIMARY KEY, user_id INT, status TEXT);',
       'src/routes.ts': [
@@ -79,12 +80,13 @@ test('Discovery: Multi-repo scan detects TS + Python stacks, Pre-Flight leaks, a
     assert.ok(report.preflight.layer1_live_url_warnings.some((w) => w.url_host === 'api.stripe.com'));
     assert.ok(report.preflight.potential_unisolated_leaks.some((l) => l.boundary_kind === 'http_outbound'));
 
-    // Drift detects broken legacy endpoint, missing file path, and missing `grace_until` field!
+    // Drift ignores domain names like pypi.org while catching real broken endpoint/file/field refs
     assert.ok(report.drift.spec_status === 'DRIFT_WARNING' || report.drift.spec_status === 'HIGH_DRIFT');
     assert.ok(report.drift.drift_ratio_pct > 0);
     assert.ok(report.drift.broken_references.some((b) => b.reference.includes('/api/billing/legacy-cancel')));
     assert.ok(report.drift.broken_references.some((b) => b.reference === 'src/legacy/cancel.ts'));
     assert.ok(report.drift.broken_references.some((b) => b.reference === 'grace_until'));
+    assert.ok(!report.drift.broken_references.some((b) => b.reference === 'pypi.org'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

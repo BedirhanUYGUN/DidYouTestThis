@@ -310,6 +310,25 @@ export function probeOpenCodeAcpHandshake(timeoutMs = 15_000): Promise<{
   });
 }
 
+const FALLBACK_OPENCODE_GO_MODELS = [
+  'opencode-go/deepseek-v4.1-flash-fast',
+  'opencode-go/claude-haiku-5-5',
+  'opencode-go/gemini-4-argon',
+  'opencode-go/kimi-k3.1-pro-fast',
+  'opencode-go/glm-5.4',
+  'opencode-go/gpt-5.6-luna',
+];
+
+export async function listOpenCodeGoModels(): Promise<string[]> {
+  const res = await spawnCollected('opencode', ['models'], { cwd: os.tmpdir(), timeoutMs: 6_000 });
+  if (res.exitCode !== 0) return FALLBACK_OPENCODE_GO_MODELS;
+  const models = res.stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('opencode-go/'));
+  return models.length > 0 ? models : FALLBACK_OPENCODE_GO_MODELS;
+}
+
 export async function detectInstalledProviders(): Promise<LocalProviderProbe[]> {
   const candidates: Array<{ name: LocalProviderProbe['name']; cmd: string; args: string[] }> = [
     { name: 'codex', cmd: 'codex', args: ['--version'] },

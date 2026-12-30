@@ -12,10 +12,11 @@ const ISOLATION_PATTERNS: Array<{ tool: string; regex: RegExp }> = [
 ];
 
 const OUTBOUND_PATTERNS: Array<{ kind: PreFlightLeakPoint['boundary_kind']; regex: RegExp }> = [
-  { kind: 'http_outbound', regex: /\b(fetch|axios\.(get|post|put|delete)|requests\.(get|post|put|delete)|httpx\.(get|post|AsyncClient))\s*\(/ },
-  { kind: 'payment_or_email_sdk', regex: /\b(stripe\.|nodemailer|sendgrid|twilio|smtplib)\b/i },
-  { kind: 'message_broker', regex: /\b(kafka|amqplib|rabbitmq|bullmq|sqsClient)\b/i },
-  { kind: 'database', regex: /\b(new\s+Pool\(|createConnection|prisma\.\w+\.|sqlalchemy\.create_engine|psycopg2?\.connect)\b/ },
+  // Only flag external/absolute URLs or dynamic URLs, NOT same-origin relative browser calls like fetch('/api/state')
+  { kind: 'http_outbound', regex: /\b(?:fetch|axios\.(?:get|post|put|delete)|requests\.(?:get|post|put|delete)|httpx\.(?:get|post|AsyncClient))\s*\(\s*(?!['"`]\/)/ },
+  { kind: 'payment_or_email_sdk', regex: /\b(stripe\.\w+|nodemailer\.|sendgrid\.|twilio\(|smtplib\.)/i },
+  { kind: 'message_broker', regex: /\b(new\s+Kafka\(|amqplib\.connect|new\s+Queue\(|new\s+SQSClient\()/i },
+  { kind: 'database', regex: /\b(new\s+Pool\(|createConnection\(|prisma\.\w+\.|sqlalchemy\.create_engine|psycopg2?\.connect)/ },
   { kind: 'filesystem_write', regex: /\b(fs\.writeFile|writeFileSync|open\([^)]*['"]w['"])/ },
 ];
 
@@ -76,6 +77,8 @@ export function runPreFlightScan(repos: RepoDiscovery[]): PreFlightReport {
       const lines = text.split(/\r?\n/);
       for (let i = 0; i < lines.length; i += 1) {
         const line = lines[i];
+        // Ignore regex pattern declarations and comments
+        if (/^\s*(\/\/|#|\/\*)/.test(line) || /\bregex\s*:\s*\//.test(line)) continue;
         for (const p of OUTBOUND_PATTERNS) {
           if (p.regex.test(line)) {
             outboundBoundaries.push({
