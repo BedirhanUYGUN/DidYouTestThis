@@ -2,7 +2,25 @@
 
 **DidYouTestThis**, tekil, monorepo veya çoklu-repo yazılım projelerini kullanıcının kendi bilgisayarında (local-first) izole biçimde ayağa kaldırıp çalıştıran, **Spec-First** yaklaşımla test yeterliliğini ve çapraz servis sınırlarını denetleyen, mevcut test setini optimize edip eksikleri tamamlayan ve **Eski (A) vs Yeni/Optimize (B)** test setlerini **6 boyutlu akademik metriklerle** kanıtlı olarak karşılaştıran yerel bir test zekâsı ve denetim platformudur.
 
-> **Proje Durumu:** Araştırma, Vizyon, Mimari ve Spesifikasyon Fazı tamamlandı. Sıradaki adım: **Faz 0 — 5 Deneylik Doğrulama Spike'ı** (Bkz. [ROADMAP.md](docs/ROADMAP.md)).
+> **Proje Durumu:** Faz 0 (D1–D5) doğrulama spike'ı ve **Faz 1 Çekirdek MVP** (8 paket, CLI + Lokal Web UI, 14/14 otomatik test, sıfır harici npm bağımlılığı) tamamlandı.
+
+---
+
+## Hızlı Başlangıç (Yerel Kullanım — Node.js 24+)
+
+```bash
+# Tüm otomatik testleri çalıştır (Faz 0 + Faz 1)
+npm test
+
+# Yerel makinedeki AI CLI sağlayıcılarını ve Docker'ı denetle
+npm run dytt -- providers
+
+# Bir veya birden fazla repoyu salt-okunur tara (Pre-Flight, Doc-Code Drift, 4 Katmanlı Grafik)
+npm run dytt -- scan /yol/billing-api /yol/auth-api
+
+# Yerel Web UI panelini başlat (http://127.0.0.1:4317)
+npm run dytt -- ui /yol/billing-api /yol/auth-api
+```
 
 ---
 

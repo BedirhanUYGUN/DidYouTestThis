@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="tr" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DidYouTestThis — Yerel Test Denetim &amp; Benchmark Paneli</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar" role="banner">
+    <div class="topbar-brand">
+      <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M9 12l2 2 4-4" />
+        <path d="M12 3l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V7l8-4z" />
+      </svg>
+      <div>
+        <h1 class="brand-title">DidYouTestThis</h1>
+        <p class="brand-sub">Local-First Spec-First Test Denetim &amp; A/B Benchmark</p>
+      </div>
+    </div>
+
+    <form id="scan-form" class="scan-form" aria-label="Çoklu repo tarama formu">
+      <label class="sr-only" for="repo-paths-input">Bağlı Repo Klasör Yolları (virgülle ayırın)</label>
+      <input
+        id="repo-paths-input"
+        type="text"
+        placeholder="Repo klasör yolları (çoklu repo için virgülle ayırın)..."
+        autocomplete="off"
+      />
+      <button type="submit" class="btn btn-primary" id="scan-submit-btn">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" /><path d="M21 21l-4.35-4.35" />
+        </svg>
+        Tara &amp; Grafik Çıkar
+      </button>
+    </form>
+
+    <div class="topbar-actions">
+      <span id="sse-badge" class="status-pill status-ok" role="status" aria-live="polite">
+        <span class="dot" aria-hidden="true"></span> Canlı Bağlı
+      </span>
+      <button id="theme-toggle" type="button" class="btn btn-ghost" aria-label="Tema değiştir">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41" />
+        </svg>
+        Tema
+      </button>
+    </div>
+  </header>
+
+  <section id="oracle-stamp-bar" class="oracle-bar" aria-label="Oracle Modu Şeffaflık Damgası"></section>
+
+  <nav class="tabs" role="tablist" aria-label="Ana Bölümler">
+    <button class="tab active" role="tab" aria-selected="true" data-tab="overview">Genel Bakış &amp; Kapılar</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="room">Ortak Oda &amp; Hot-Swap</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="graph">4 Katmanlı Grafik &amp; Sınırlar</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="benchmark">6 Boyutlu A/B Karne</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="bugs">Bug Vitrini <span id="bugs-count-pill" class="count-pill">0</span></button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="system">Sağlayıcılar &amp; Olaylar</button>
+  </nav>
+
+  <main class="main-shell">
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <!-- TAB 1: OVERVIEW & GATES -->
+    <section id="panel-overview" class="panel active" role="tabpanel">
+      <div id="kpi-grid" class="kpi-grid"></div>
+
+      <div class="two-col">
+        <article class="card">
+          <div class="card-head">
+            <h2>Zorunlu Kullanıcı Onay Kapıları (GATE-1..5)</h2>
+            <span class="muted">Onay olmadan kritik adım başlamaz</span>
+          </div>
+          <div id="gates-list" class="stack"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <h2>Pre-Flight Güvenlik &amp; Doc–Code Drift</h2>
+            <span id="drift-status-badge" class="badge badge-info">Bekliyor</span>
+          </div>
+          <div id="preflight-drift-box" class="stack"></div>
+        </article>
+      </div>
+
+      <article class="card">
+        <div class="card-head">
+          <h2>Bağlı Repolar ve Otomatik Stack Keşfi</h2>
+        </div>
+        <div id="repos-table-wrap" class="table-wrap"></div>
+      </article>
+    </section>
+
+    <!-- TAB 2: SHARED BLACKBOARD ROOM & HOT-SWAP -->
+    <section id="panel-room" class="panel" role="tabpanel" hidden>
+      <div class="room-layout">
+        <article class="card">
+          <div class="card-head">
+            <h2>Ortak Oda (Blackboard) &amp; LEAD İletişimi</h2>
+            <span class="muted">Olay güdümlü · 0-token uyku destekli</span>
+          </div>
+          <div id="room-messages" class="room-feed"></div>
+          <form id="lead-message-form" class="chat-compose" aria-label="LEAD asistanına mesaj gönder">
+            <label class="sr-only" for="lead-msg-input">LEAD'e talimat veya spec klasör yolu yazın</label>
+            <input
+              id="lead-msg-input"
+              type="text"
+              placeholder="LEAD'e yazın (örn. Spec klasörü: ./docs/specs veya BR-14 onaylıdır)..."
+              required
+            />
+            <button type="submit" class="btn btn-primary">LEAD'e Gönder</button>
+          </form>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <h2>Ekip Kadrosu &amp; Canlı Hot-Swap</h2>
+            <span class="muted">Sıfır bağlam kaybı</span>
+          </div>
+          <form id="hotswap-form" class="hotswap-form" aria-label="Ajan sağlayıcısını anlık değiştir">
+            <div class="field">
+              <label for="hs-role">Rol</label>
+              <select id="hs-role">
+                <option value="lead">lead (Orkestratör)</option>
+                <option value="spec-analyst">spec-analyst (Spec &amp; Domain)</option>
+                <option value="graph-analyst">graph-analyst (Sınır &amp; Grafik)</option>
+                <option value="suite-auditor">suite-auditor (Test Denetçisi)</option>
+                <option value="gen-unit">gen-unit (Birim &amp; İş Kuralı)</option>
+                <option value="gen-integration">gen-integration (Entegrasyon &amp; DB)</option>
+                <option value="gen-e2e">gen-e2e (E2E Web/Mobil)</option>
+                <option value="test-optimizer">test-optimizer (Test Optimizasyoncusu)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="hs-provider">Sağlayıcı</label>
+              <select id="hs-provider">
+                <option value="codex-cli">codex-cli (OpenAI Codex)</option>
+                <option value="opencode-run">opencode-run (OpenCode)</option>
+                <option value="opencode-acp">opencode-acp (Zed ACP)</option>
+                <option value="claude-cli">claude-cli (Claude Code)</option>
+                <option value="direct-api">direct-api (Doğrudan API)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="hs-model">Model</label>
+              <input id="hs-model" type="text" value="opencode-go/deepseek-v4.1-flash-fast" required />
+            </div>
+            <button type="submit" class="btn btn-primary">Sağlayıcıyı Değiştir (Hot-Swap)</button>
+          </form>
+
+          <div id="bindings-list" class="stack mt-16"></div>
+          <div id="capsule-preview" class="capsule-box hidden"></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- TAB 3: 4-LAYER GRAPH & CROSS-BOUNDARY GAPS -->
+    <section id="panel-graph" class="panel" role="tabpanel" hidden>
+      <article class="card">
+        <div class="card-head">
+          <h2>4 Katmanlı Birleşik Sistem Grafiği</h2>
+          <div class="filter-bar" role="group" aria-label="Katman filtresi">
+            <button type="button" class="chip active" data-layer="all">Tümü</button>
+            <button type="button" class="chip" data-layer="spec">Spec</button>
+            <button type="button" class="chip" data-layer="contract">Kontrat</button>
+            <button type="button" class="chip" data-layer="data">Veri / DB</button>
+            <button type="button" class="chip" data-layer="code">Kod / Test</button>
+          </div>
+        </div>
+        <div id="graph-svg-wrap" class="graph-canvas"></div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <h2>Tespit Edilen Çapraz Sınır Boşlukları (Cross-Boundary Gaps)</h2>
+        </div>
+        <div id="gaps-table-wrap" class="table-wrap"></div>
+      </article>
+    </section>
+
+    <!-- TAB 4: 6-DIMENSIONAL A/B BENCHMARK SCORECARD -->
+    <section id="panel-benchmark" class="panel" role="tabpanel" hidden>
+      <article class="card">
+        <div class="card-head">
+          <h2>6 Boyutlu Akademik A/B Benchmark Karnesi (Deterministik Motor)</h2>
+          <span class="muted">A Kolu (Orijinal) vs B Kolu (Yeni &amp; Optimize)</span>
+        </div>
+        <div id="benchmark-wrap"></div>
+      </article>
+    </section>
+
+    <!-- TAB 5: SEPARATE BUG & SPEC VIOLATION SHOWCASE -->
+    <section id="panel-bugs" class="panel" role="tabpanel" hidden>
+      <article class="card">
+        <div class="card-head">
+          <h2>Ayrı Bug &amp; Spec İhlali Vitrini (CONFIRMED_APP_BUG)</h2>
+          <span class="muted">Kırık testlerden ayrı — kanıtlı uygulama hataları</span>
+        </div>
+        <div id="bugs-showcase" class="stack"></div>
+      </article>
+    </section>
+
+    <!-- TAB 6: INSTALLED PROVIDERS & EVENT AUDIT LOG -->
+    <section id="panel-system" class="panel" role="tabpanel" hidden>
+      <div class="two-col">
+        <article class="card">
+          <div class="card-head">
+            <h2>Yerel Makinede Algılanan Sağlayıcılar &amp; Araçlar</h2>
+          </div>
+          <div id="providers-list" class="stack"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <h2>Event-Sourced Oda Denetim Günlüğü (SQLite WAL)</h2>
+          </div>
+          <div id="events-list" class="events-feed"></div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

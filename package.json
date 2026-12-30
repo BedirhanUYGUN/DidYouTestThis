@@ -10,6 +10,7 @@
     "node": ">=24.0.0"
   },
   "scripts": {
+    "dytt": "node packages/cli/src/cli.ts",
     "test": "node --test packages/*/test/*.test.ts spikes/phase0-room-protocol/test/*.test.ts",
     "test:phase0": "node --test spikes/phase0-room-protocol/test/*.test.ts",
     "test:phase1": "node --test packages/*/test/*.test.ts"
