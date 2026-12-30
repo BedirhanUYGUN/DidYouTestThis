@@ -1,0 +1,17 @@
+{
+  "name": "didyoutestthis",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "test": "node --test packages/*/test/*.test.ts spikes/phase0-room-protocol/test/*.test.ts",
+    "test:phase0": "node --test spikes/phase0-room-protocol/test/*.test.ts",
+    "test:phase1": "node --test packages/*/test/*.test.ts"
+  }
+}

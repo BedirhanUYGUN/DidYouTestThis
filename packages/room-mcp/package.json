@@ -1,0 +1,12 @@
+{
+  "name": "@didyoutestthis/room-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "dytt-room-mcp": "./src/server.ts"
+  },
+  "exports": {
+    ".": "./src/server.ts"
+  }
+}
