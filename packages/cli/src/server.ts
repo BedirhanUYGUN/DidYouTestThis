@@ -11,18 +11,17 @@ import type { GateDecision, GateId, ProviderKind, RoleBinding, RoleId } from '..
 import { discoverWorkspace } from '../../discovery/src/index.ts';
 import { buildSystemGraph } from '../../graph-engine/src/index.ts';
 import {
+  DISPATCHABLE_SUBAGENTS,
+  dispatchSubAgent,
+  parseTopBarInput,
+  runLiveLeadTurn,
+} from '../../orchestrator/src/index.ts';
+import {
   detectInstalledProviders,
-  listOpenCodeGoModels,
-  runClaudeWithRoomMcp,
-  runCodexWithRoomMcp,
-  runOpenCodeWithRoomMcp,
+  listOpenCodeModelCatalog,
 } from '../../providers/src/index.ts';
-import type { LocalProviderProbe } from '../../providers/src/index.ts';
+import type { LocalProviderProbe, OpenCodeModelCatalog } from '../../providers/src/index.ts';
 import { WEB_UI_PUBLIC_DIR } from '../../web-ui/src/index.ts';
-import { fileURLToPath } from 'node:url';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOM_MCP_SERVER_PATH = path.resolve(__dirname, '../../room-mcp/src/server.ts');
 
 const ALL_ROLES: RoleId[] = [
   'lead',
@@ -63,9 +62,7 @@ function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk.toString('utf8');
-      if (raw.length > 2_000_000) {
-        reject(new Error('Request body too large'));
-      }
+      if (raw.length > 2_000_000) reject(new Error('Request body too large'));
     });
     req.on('end', () => {
       if (!raw.trim()) return resolve({});
@@ -126,11 +123,22 @@ export function runWorkspaceScanIntoStore(store: RoomStore, repoPaths: string[])
     senderRole: 'engine',
     targetRole: 'lead',
     mode: 'status',
-    body: `Deterministik keşif & 4 katmanlı grafik tamamlandı: ${discovery.repos.length} repo, ${graph.cross_boundary_gaps.length} çapraz sınır boşluğu, Drift: ${driftSummary}.`,
+    body: `Deterministik keşif & 4 katmanlı grafik tamamlandı: ${discovery.repos.length} repo, ${discovery.drift.spec_files_scanned.length} spec dosyası, ${graph.summary.spec_rules} kural, ${graph.cross_boundary_gaps.length} çapraz sınır boşluğu.`,
     evidenceRefs: ['workspace:discovery', 'system:graph'],
   });
 
   return { discovery, graph };
+}
+
+function getLinkedRepoRoots(store: RoomStore): string[] {
+  const discArt = store.readArtifact('workspace:discovery');
+  if (!discArt) return [];
+  try {
+    const parsed = JSON.parse(discArt.content_json) as { repos?: Array<{ root_path: string }> };
+    return (parsed.repos ?? []).map((r) => r.root_path);
+  } catch {
+    return [];
+  }
 }
 
 export async function createDashboardServer(opts: DashboardServerOptions): Promise<DashboardServerHandle> {
@@ -150,23 +158,45 @@ export async function createDashboardServer(opts: DashboardServerOptions): Promi
   };
 
   let cachedProviders: LocalProviderProbe[] = [];
-  let openCodeGoModels: string[] = [
-    'opencode-go/deepseek-v4.1-flash-fast',
-    'opencode-go/claude-haiku-5-5',
-    'opencode-go/gemini-4-argon',
-    'opencode-go/kimi-k3.1-pro-fast',
-    'opencode-go/glm-5.4',
-  ];
+  let modelCatalog: OpenCodeModelCatalog = {
+    opencode_go: [
+      'opencode-go/deepseek-v4-pro',
+      'opencode-go/deepseek-v4.1-flash',
+      'opencode-go/deepseek-v4.1-flash-fast',
+      'opencode-go/claude-haiku-5-5',
+      'opencode-go/gemini-4-argon',
+      'opencode-go/glm-5.4',
+      'opencode-go/gpt-6-luna',
+      'opencode-go/kimi-k3.1-pro',
+      'opencode-go/qwen4-max',
+    ],
+    opencode_free: ['opencode/deepseek-v4.1-flash-free'],
+    openai_oauth: [],
+    all: [
+      'opencode-go/deepseek-v4-pro',
+      'opencode-go/deepseek-v4.1-flash',
+      'opencode-go/deepseek-v4.1-flash-fast',
+      'opencode-go/claude-haiku-5-5',
+      'opencode-go/gemini-4-argon',
+      'opencode-go/glm-5.4',
+      'opencode-go/gpt-6-luna',
+      'opencode-go/kimi-k3.1-pro',
+      'opencode-go/qwen4-max',
+      'opencode/deepseek-v4.1-flash-free',
+    ],
+    fetched_live: false,
+  };
+
   if (!opts.skipProviderProbe) {
-    const [probes, models] = await Promise.all([detectInstalledProviders(), listOpenCodeGoModels()]);
+    const [probes, catalog] = await Promise.all([detectInstalledProviders(), listOpenCodeModelCatalog()]);
     cachedProviders = probes;
-    openCodeGoModels = models;
+    modelCatalog = catalog;
   }
 
-  // Default every unbound role to OpenCode Go (user preference) on first launch
-  const defaultModel = openCodeGoModels.includes('opencode-go/deepseek-v4.1-flash-fast')
+  const defaultModel = modelCatalog.opencode_go.includes('opencode-go/deepseek-v4.1-flash-fast')
     ? 'opencode-go/deepseek-v4.1-flash-fast'
-    : (openCodeGoModels[0] ?? 'opencode-go/deepseek-v4.1-flash-fast');
+    : (modelCatalog.opencode_go[0] ?? 'opencode-go/deepseek-v4.1-flash-fast');
+
   for (const role of ALL_ROLES) {
     if (!store.getProviderBinding(role)) {
       store.setProviderBinding(role, 'opencode-go', defaultModel);
@@ -193,13 +223,14 @@ export async function createDashboardServer(opts: DashboardServerOptions): Promi
       approvals: store.listApprovals(),
       provider_bindings: bindings,
       providers_installed: cachedProviders,
-      opencode_go_models: openCodeGoModels,
+      opencode_go_models: modelCatalog.opencode_go,
+      model_catalog: modelCatalog,
       discovery: discArt ? JSON.parse(discArt.content_json) : null,
       graph: graphArt ? JSON.parse(graphArt.content_json) : null,
       benchmark: benchArt ? JSON.parse(benchArt.content_json) : null,
       verified_bugs: store.listVerifiedBugs(),
-      messages: store.readMessages({ limit: 100 }),
-      events: store.listEvents(100),
+      messages: store.readMessages({ limit: 150 }),
+      events: store.listEvents(120),
     };
   };
 
@@ -222,9 +253,16 @@ export async function createDashboardServer(opts: DashboardServerOptions): Promi
         });
         res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
         sseClients.add(res);
-        req.on('close', () => {
-          sseClients.delete(res);
-        });
+        req.on('close', () => sseClients.delete(res));
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/providers/refresh') {
+        const [probes, catalog] = await Promise.all([detectInstalledProviders(), listOpenCodeModelCatalog()]);
+        cachedProviders = probes;
+        modelCatalog = catalog;
+        broadcastUpdate('providers_refreshed');
+        sendJson(res, 200, { ok: true, providers_installed: cachedProviders, model_catalog: modelCatalog });
         return;
       }
 
@@ -238,6 +276,72 @@ export async function createDashboardServer(opts: DashboardServerOptions): Promi
         const result = runWorkspaceScanIntoStore(store, repoPaths);
         broadcastUpdate('scan_completed');
         sendJson(res, 200, result);
+        return;
+      }
+
+      /**
+       * Smart universal top-bar endpoint:
+       * - Accepts literal repo path(s) -> scans workspace AND logs to room.
+       * - Accepts natural language (e.g. "docs/ içine bakar mısın?") -> posts straight into LEAD chat,
+       *   extracts any referenced subfolders like `docs/`, optionally invokes LEAD live, and signals UI to focus chat!
+       */
+      if (method === 'POST' && pathname === '/api/command') {
+        const body = await readJsonBody(req);
+        const text = String(body.input ?? '').trim();
+        const invokeLead = body.invoke_lead !== false;
+        if (!text) {
+          sendJson(res, 400, { error: 'Komut veya mesaj boş olamaz.' });
+          return;
+        }
+
+        const currentRoots = getLinkedRepoRoots(store);
+        const parsed = parseTopBarInput(text, currentRoots);
+
+        if (parsed.kind === 'direct_repo_paths') {
+          const result = runWorkspaceScanIntoStore(store, parsed.resolved_repo_paths);
+          broadcastUpdate('scan_completed');
+          sendJson(res, 200, {
+            ok: true,
+            kind: 'direct_repo_paths',
+            navigate_to: 'overview',
+            ...result,
+          });
+          return;
+        }
+
+        const msg = store.postMessage({
+          senderRole: 'lead',
+          targetRole: 'all',
+          mode: 'query',
+          body: `[KULLANICI → LEAD] ${parsed.original_text}`,
+          evidenceRefs:
+            parsed.referenced_subpaths.length > 0
+              ? parsed.referenced_subpaths.map((p) => `repo://${p}`)
+              : ['user://topbar'],
+        });
+        broadcastUpdate('room_message');
+
+        let leadReply = null;
+        if (invokeLead) {
+          leadReply = await runLiveLeadTurn({
+            store,
+            dbPath: opts.dbPath,
+            userMessage: parsed.original_text,
+            repoRoots: currentRoots,
+            referencedSubpaths: parsed.referenced_subpaths,
+            defaultModel,
+          });
+          broadcastUpdate('lead_replied');
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          kind: 'lead_instruction',
+          navigate_to: 'team',
+          referenced_subpaths: parsed.referenced_subpaths,
+          message: msg,
+          lead_reply: leadReply,
+        });
         return;
       }
 
@@ -292,6 +396,34 @@ export async function createDashboardServer(opts: DashboardServerOptions): Promi
         return;
       }
 
+      if (method === 'POST' && pathname === '/api/orchestrator/dispatch') {
+        const body = await readJsonBody(req);
+        const targetRole = String(body.target_role ?? '') as RoleId;
+        const brief = String(body.brief ?? '').trim();
+        const dryRun = Boolean(body.dry_run);
+        if (!DISPATCHABLE_SUBAGENTS.includes(targetRole)) {
+          sendJson(res, 400, { error: `Geçersiz alt ajan rolü: ${targetRole}` });
+          return;
+        }
+        if (!brief) {
+          sendJson(res, 400, { error: 'Görev brief\'i boş olamaz.' });
+          return;
+        }
+        const result = await dispatchSubAgent({
+          store,
+          dbPath: opts.dbPath,
+          targetRole,
+          brief,
+          repoRoots: getLinkedRepoRoots(store),
+          dispatchedBy: 'lead',
+          defaultModel,
+          dryRun,
+        });
+        broadcastUpdate('subagent_dispatched');
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/room/message') {
         const body = await readJsonBody(req);
         const text = String(body.body ?? '').trim();
@@ -300,6 +432,8 @@ export async function createDashboardServer(opts: DashboardServerOptions): Promi
           sendJson(res, 400, { error: 'Mesaj boş olamaz.' });
           return;
         }
+        const currentRoots = getLinkedRepoRoots(store);
+        const parsed = parseTopBarInput(text, currentRoots);
         const msg = store.postMessage({
           senderRole: 'lead',
           targetRole: 'all',
@@ -309,65 +443,16 @@ export async function createDashboardServer(opts: DashboardServerOptions): Promi
         });
         broadcastUpdate('room_message');
 
-        let leadReply: { ok: boolean; provider: string; model: string; duration_ms: number; error?: string } | null = null;
+        let leadReply = null;
         if (invokeLead) {
-          const leadBinding = store.getProviderBinding('lead') ?? {
-            role_id: 'lead' as RoleId,
-            provider: 'opencode-go' as ProviderKind,
-            model: defaultModel,
-            updated_at: new Date().toISOString(),
-          };
-          const discArt = store.readArtifact('workspace:discovery');
-          const repoRoots = discArt
-            ? ((JSON.parse(discArt.content_json) as { repos?: Array<{ root_path: string }> }).repos ?? []).map((r) => r.root_path)
-            : [];
-          const leadPrompt = [
-            'Sen DidYouTestThis platformunun LEAD asistanısın. Kullanıcıyla sade, net Türkçe konuş.',
-            'Kurallar: Asla PR/branch açma, üretim kodunu değiştirme, metrik uydurma. Önce `room` MCP araçlarıyla `gate_status` ve `graph_query(mode="summary")` bilgilerine bak.',
-            `Kullanıcının son mesajı: "${text}"`,
-            'Kullanıcının sorusunu net yanıtla ve yanıtını `room_post` (target_role="all", mode="answer") ile odaya yaz.',
-          ].join('\n');
-
-          const mcp = {
-            serverScriptPath: ROOM_MCP_SERVER_PATH,
+          leadReply = await runLiveLeadTurn({
+            store,
             dbPath: opts.dbPath,
-            role: 'lead' as RoleId,
-            repoRoots,
-          };
-
-          let resRun;
-          if (leadBinding.provider === 'codex-cli') {
-            resRun = await runCodexWithRoomMcp({
-              mcp,
-              prompt: leadPrompt,
-              model: leadBinding.model === 'codex-default' ? undefined : leadBinding.model,
-              cwd: repoRoots[0] ?? process.cwd(),
-              timeoutMs: 90_000,
-            });
-          } else if (leadBinding.provider === 'claude-cli') {
-            resRun = await runClaudeWithRoomMcp({
-              mcp,
-              prompt: leadPrompt,
-              model: leadBinding.model === 'claude-default' ? undefined : leadBinding.model,
-              cwd: repoRoots[0] ?? process.cwd(),
-              timeoutMs: 90_000,
-            });
-          } else {
-            resRun = await runOpenCodeWithRoomMcp({
-              mcp,
-              prompt: leadPrompt,
-              model: leadBinding.model,
-              timeoutMs: 90_000,
-            });
-          }
-
-          leadReply = {
-            ok: resRun.exitCode === 0,
-            provider: leadBinding.provider,
-            model: leadBinding.model,
-            duration_ms: resRun.durationMs,
-            error: resRun.exitCode === 0 ? undefined : resRun.stderr.slice(-300),
-          };
+            userMessage: text,
+            repoRoots: currentRoots,
+            referencedSubpaths: parsed.referenced_subpaths,
+            defaultModel,
+          });
           broadcastUpdate('lead_replied');
         }
 

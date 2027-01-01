@@ -106,6 +106,15 @@ test('Room MCP: Exposes live graph_query (cross_boundary_gaps) and gate_status t
     const gateRes = await client.callTool('gate_status', { gate_id: 'GATE-3' });
     const parsedGate = JSON.parse(gateRes.text) as { latest: { decision: string } };
     assert.equal(parsedGate.latest.decision, 'approved');
+
+    // Non-lead sub-agent MUST be blocked from calling room_dispatch_agent (prevents runaway recursion)
+    const forbiddenDispatch = await client.callTool('room_dispatch_agent', {
+      target_role: 'spec-analyst',
+      brief: 'unauthorized',
+      dry_run: true,
+    });
+    assert.equal(forbiddenDispatch.isError, true);
+    assert.match(forbiddenDispatch.text, /ERR_FORBIDDEN_WRITE/);
   } finally {
     await client.close();
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

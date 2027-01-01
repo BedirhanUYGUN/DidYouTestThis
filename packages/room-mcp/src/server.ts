@@ -3,6 +3,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { ForbiddenWriteError, RoomObserver, RoomStore, wrapUntrustedRepoData } from '../../core/src/index.ts';
 import type { ArtifactKind, GateId, MessageMode, RoleId, TaskStep } from '../../core/src/index.ts';
+import { DISPATCHABLE_SUBAGENTS, dispatchSubAgent } from '../../orchestrator/src/index.ts';
 
 function parseArgs(argv: string[]): { dbPath: string; role: RoleId; repoRoots: string[] } {
   let dbPath = '';
@@ -145,6 +146,17 @@ const TOOLS = [
     },
   },
   {
+    name: 'repo_list_files',
+    description: 'List files inside a subfolder (e.g. "docs/") of a linked target repository (read-only).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo_index: { type: 'number', description: 'Index into linked repo roots (default 0).' },
+        relative_dir: { type: 'string', description: 'Relative directory path inside repo (default ".").' },
+      },
+    },
+  },
+  {
     name: 'repo_read_untrusted',
     description: 'Read a file from an inspected target repository wrapped in an untrusted_repo_data quarantine envelope.',
     inputSchema: {
@@ -156,20 +168,40 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: 'room_dispatch_agent',
+    description: 'LEAD-ONLY: Dispatch a specialized sub-agent (spec-analyst, graph-analyst, suite-auditor, gen-unit, gen-integration, gen-e2e, test-optimizer) on its configured provider/model to execute a brief and report back to the Shared Room.',
+    inputSchema: {
+      type: 'object',
+      required: ['target_role', 'brief'],
+      properties: {
+        target_role: {
+          type: 'string',
+          enum: ['spec-analyst', 'graph-analyst', 'suite-auditor', 'gen-unit', 'gen-integration', 'gen-e2e', 'test-optimizer'],
+        },
+        brief: { type: 'string', description: 'Clear task objective and boundaries for the sub-agent.' },
+        dry_run: { type: 'boolean', description: 'Optional: test handoff without spawning external LLM.' },
+      },
+    },
+  },
 ];
 
 function sendJson(msg: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(msg)}\n`);
 }
 
-function handleToolCall(
+let dispatchCountInSession = 0;
+const MAX_DISPATCHES_PER_TURN = 3;
+
+async function handleToolCall(
   store: RoomStore,
   observer: RoomObserver,
+  dbPath: string,
   role: RoleId,
   repoRoots: string[],
   name: string,
   args: Record<string, unknown>
-): { content: Array<{ type: 'text'; text: string }>; isError?: boolean } {
+): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
   try {
     if (name === 'room_read_board') {
       const messages = store.readMessages({
@@ -295,6 +327,69 @@ function handleToolCall(
       };
     }
 
+    if (name === 'repo_list_files') {
+      const repoIdx = typeof args.repo_index === 'number' ? args.repo_index : 0;
+      const root = repoRoots[repoIdx];
+      if (!root) {
+        return { isError: true, content: [{ type: 'text', text: `ERR_NO_REPO_ROOT: No repo root at index ${repoIdx}.` }] };
+      }
+      const relDir = typeof args.relative_dir === 'string' && args.relative_dir.trim() ? args.relative_dir.trim() : '.';
+      const resolvedRoot = path.resolve(root);
+      const targetDir = path.resolve(resolvedRoot, relDir);
+      if (!targetDir.startsWith(resolvedRoot) || !fs.existsSync(targetDir)) {
+        return { isError: true, content: [{ type: 'text', text: `ERR_DIR_NOT_FOUND: '${relDir}' not found inside repo.` }] };
+      }
+      const files: string[] = [];
+      const walk = (dir: string) => {
+        if (files.length >= 200) return;
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === '.dytt') continue;
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(full);
+          else if (entry.isFile()) files.push(path.relative(resolvedRoot, full).replace(/\\/g, '/'));
+        }
+      };
+      walk(targetDir);
+      return { content: [{ type: 'text', text: JSON.stringify({ repo_index: repoIdx, relative_dir: relDir, files }, null, 2) }] };
+    }
+
+    if (name === 'room_dispatch_agent') {
+      if (role !== 'lead') {
+        store.appendEvent('SECURITY_DISPATCH_DENIED', role, {
+          target_role: String(args.target_role ?? ''),
+          error: 'ERR_FORBIDDEN_WRITE',
+        });
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `ERR_FORBIDDEN_WRITE: Only 'lead' may call room_dispatch_agent (caller: ${role}).` }],
+        };
+      }
+      if (dispatchCountInSession >= MAX_DISPATCHES_PER_TURN) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `ERR_DISPATCH_LIMIT: Max ${MAX_DISPATCHES_PER_TURN} sub-agent dispatches per turn reached.` }],
+        };
+      }
+      const targetRole = String(args.target_role ?? '') as RoleId;
+      if (!DISPATCHABLE_SUBAGENTS.includes(targetRole)) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `ERR_INVALID_ROLE: Cannot dispatch role '${targetRole}'.` }],
+        };
+      }
+      dispatchCountInSession += 1;
+      const result = await dispatchSubAgent({
+        store,
+        dbPath,
+        targetRole,
+        brief: String(args.brief ?? ''),
+        repoRoots,
+        dispatchedBy: 'lead',
+        dryRun: Boolean(args.dry_run),
+      });
+      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+    }
+
     if (name === 'repo_read_untrusted') {
       const repoIdx = typeof args.repo_index === 'number' ? args.repo_index : 0;
       const root = repoRoots[repoIdx];
@@ -369,15 +464,17 @@ function main(): void {
     }
     if (method === 'tools/call') {
       const params = req.params ?? {};
-      const result = handleToolCall(
+      void handleToolCall(
         store,
         observer,
+        dbPath,
         role,
         repoRoots,
         String(params.name ?? ''),
         (params.arguments ?? {}) as Record<string, unknown>
-      );
-      sendJson({ jsonrpc: '2.0', id, result });
+      ).then((result) => {
+        sendJson({ jsonrpc: '2.0', id, result });
+      });
       return;
     }
     if (id !== undefined && id !== null) {

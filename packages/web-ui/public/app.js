@@ -1,6 +1,17 @@
 let currentState = null;
 let activeLayer = 'all';
 
+const ROLE_META = [
+  { id: 'lead', title: 'LEAD — Kullanıcı Asistanı & Orkestratör', isLead: true, defaultBrief: '' },
+  { id: 'spec-analyst', title: 'Spec & Domain Analisti', isLead: false, defaultBrief: 'Bağlı repolardaki spec/dokümanları inceleyip iş kuralları (BR/FR/UC) listesini çıkar.' },
+  { id: 'graph-analyst', title: 'Sınır & İlişki Analisti (Graph)', isLead: false, defaultBrief: '4 katmanlı grafiği ve çapraz sınır boşluklarını analiz edip riskleri raporla.' },
+  { id: 'suite-auditor', title: 'Mevcut Test Denetçisi', isLead: false, defaultBrief: 'Mevcut test dosyalarının sağlığını, smell/over-mocking ve CI/DB eksiklerini denetle.' },
+  { id: 'gen-unit', title: 'Test Üretici — Birim & İş Kuralı', isLead: false, defaultBrief: 'Çıkarılan spec kuralları için eksik birim/iş kuralı test senaryolarını hazırla.' },
+  { id: 'gen-integration', title: 'Test Üretici — Entegrasyon & DB Sınırı', isLead: false, defaultBrief: 'Servisler arası paylaşılan DB/event/API sınırları için entegrasyon testleri tasarla.' },
+  { id: 'gen-e2e', title: 'Test Üretici — E2E (Web / Mobil)', isLead: false, defaultBrief: 'Kritik kullanıcı akışları için E2E test senaryolarını hazırla.' },
+  { id: 'test-optimizer', title: 'Test Optimizasyoncusu', isLead: false, defaultBrief: 'Mevcut testleri hızlandırma, flaky giderme ve DB/CI optimizasyon önerileri çıkar.' },
+];
+
 const PLAIN_GATES = [
   {
     id: 'GATE-3',
@@ -33,7 +44,7 @@ const PROVIDER_LABELS = {
   'opencode-go': 'OpenCode Go',
   'codex-cli': 'OpenAI Codex',
   'claude-cli': 'Claude Code',
-  'direct-api': 'Doğrudan API',
+  'direct-api': 'Özel Model / API',
   'opencode-run': 'OpenCode',
 };
 
@@ -50,7 +61,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => el.classList.add('hidden'), 5000);
+  showToast._timer = setTimeout(() => el.classList.add('hidden'), 5500);
 }
 
 function switchTab(tabName) {
@@ -69,33 +80,7 @@ function switchTab(tabName) {
 async function fetchState() {
   const res = await fetch('/api/state');
   currentState = await res.json();
-  populateModelDropdown();
   renderAll();
-}
-
-function populateModelDropdown() {
-  const select = document.getElementById('hs-model-select');
-  const models = currentState?.opencode_go_models ?? ['opencode-go/deepseek-v4.1-flash-fast'];
-  const prev = select.value;
-  select.innerHTML = models.map((m) => `<option value="${esc(m)}">${esc(m.replace('opencode-go/', ''))}</option>`).join('');
-  if (prev && models.includes(prev)) {
-    select.value = prev;
-  } else if (models.includes('opencode-go/deepseek-v4.1-flash-fast')) {
-    select.value = 'opencode-go/deepseek-v4.1-flash-fast';
-  }
-}
-
-function updateProviderModelInputVisibility() {
-  const prov = document.getElementById('hs-provider').value;
-  const isOpenCodeGo = prov === 'opencode-go';
-  document.getElementById('hs-model-select-wrap').classList.toggle('hidden', !isOpenCodeGo);
-  document.getElementById('hs-model-custom-wrap').classList.toggle('hidden', isOpenCodeGo);
-  if (!isOpenCodeGo) {
-    const input = document.getElementById('hs-model-input');
-    if (prov === 'codex-cli') input.value = 'codex-default';
-    else if (prov === 'claude-cli') input.value = 'claude-default';
-    else if (!input.value) input.value = 'local-model';
-  }
 }
 
 function renderOracleStamp(state) {
@@ -110,7 +95,10 @@ function renderOracleStamp(state) {
       <span> — Kod kendi doğrusunun ölçütü yapılmaz (koda sadece teknik imza/endpoint/şema için bakılır).</span>
     </div>
     <div class="oracle-meta">
-      <strong>${specCount}</strong> spec dosyası · <strong>${ruleCount}</strong> kural yakalandı ·
+      <span><strong>${specCount}</strong> spec dosyası</span>
+      <span>·</span>
+      <span><strong>${ruleCount}</strong> kural</span>
+      <span>·</span>
       ${approved ? '<span class="badge badge-ok">Onaylandı</span>' : '<span class="badge badge-warn">2. Adımda Onay Bekliyor</span>'}
     </div>
   `;
@@ -130,28 +118,27 @@ function renderOverview(state) {
   document.getElementById('pending-gates-pill').textContent = String(pendingCount);
   document.getElementById('bugs-count-pill').textContent = String(bugs.length);
 
-  // Plain guided "What should I do next?" banner
   const banner = document.getElementById('next-action-banner');
   if (!repos.length) {
     banner.innerHTML = `
       <div>
-        <h3>1. Adım: İncelemek istediğin projeyi bağla</h3>
-        <p>Yukarıdaki kutuya proje klasör yolunu (çoklu repo için virgülle) yazıp <strong>Projeyi Tara</strong> butonuna bas.</p>
+        <h3>1. Adım: Proje yolu gir veya üst kutudan LEAD'e doğrudan yaz</h3>
+        <p>Üst kutuya hem klasör yolu (<code>C:\\...</code>) hem de doğal dil talimatı (<em>"docs/ içine bakar mısın?"</em>) yazabilirsin.</p>
       </div>
     `;
   } else if (!approvalByGate.has('GATE-3')) {
     banner.innerHTML = `
       <div>
         <h3>Tarama tamamlandı: ${specFiles.length} spec dosyası ve ${specRules} kural bulundu</h3>
-        <p>Sıradaki adım: <strong>2. Adım (Onayların)</strong> sekmesine geçip bu dokümanlarla devam edilmesine onay ver.</p>
+        <p>Sıradaki adım: <strong>2. Adım (Onayların)</strong> sekmesine geçip onayları ver, ardından 3. adımda LEAD ve alt ajanları çalıştır.</p>
       </div>
       <button type="button" class="btn btn-primary" id="goto-step2-btn">2. Adıma Geç: Onaylar →</button>
     `;
   } else {
     banner.innerHTML = `
       <div>
-        <h3>Hazır! Onaylar alındı, OpenCode Go ekibiyle konuşabilirsin</h3>
-        <p><strong>3. Adım (Ekip &amp; OpenCode Go)</strong> sekmesinde LEAD asistanına yazabilir veya rolleri farklı modellere atayabilirsin.</p>
+        <h3>Hazır! Onaylar tamam — LEAD ve alt ajanları farklı modellerle çalıştırabilirsin</h3>
+        <p><strong>3. Adım (Ekip &amp; Modeller)</strong> sekmesinde LEAD'e görev ver; LEAD kendi başına alt ajanları çağırabilir veya sen kartlardan tek tıkla çağırabilirsin.</p>
       </div>
       <button type="button" class="btn btn-primary" id="goto-step3-btn">3. Adıma Geç: Ekip &amp; LEAD →</button>
     `;
@@ -180,7 +167,6 @@ function renderOverview(state) {
     </div>
   `;
 
-  // Specs found box
   const badgeEl = document.getElementById('drift-status-badge');
   const specsBox = document.getElementById('specs-found-box');
   if (!drift) {
@@ -203,7 +189,7 @@ function renderOverview(state) {
 
     const chips = specFiles.length
       ? `<div class="spec-chip-list">${specFiles.map((f) => `<span class="spec-chip">${esc(f)}</span>`).join('')}</div>`
-      : '<p class="muted">Hiç spec/doküman bulunamadı — 3. adımda LEAD\'e klasör yolunu söyleyebilirsin.</p>';
+      : '<p class="muted">Hiç spec/doküman bulunamadı — üst kutudan LEAD\'e klasör yolunu yazabilirsin.</p>';
 
     const brokenHtml = drift.broken_references.length
       ? `<div class="muted"><strong>Kodda karşılığı bulunamayan doküman referansları (${drift.broken_references.length}):</strong></div>
@@ -216,7 +202,6 @@ function renderOverview(state) {
     specsBox.innerHTML = `${chips}${brokenHtml}`;
   }
 
-  // Pre-flight box
   const pf = state.discovery?.preflight;
   const pfBadge = document.getElementById('preflight-badge');
   const pfBox = document.getElementById('preflight-box');
@@ -233,13 +218,12 @@ function renderOverview(state) {
     `;
   }
 
-  // Repos table
   const wrap = document.getElementById('repos-table-wrap');
   wrap.innerHTML = !repos.length
     ? '<p class="muted">Henüz proje taranmadı.</p>'
     : `
       <table>
-        <thead><tr><th>Proje</th><th>Diller</th><th>Framework</th><th>Test Aracı</th><th>Spec Dosyası</th><th>Kaynak / Test Dosyası</th></tr></thead>
+        <thead><tr><th>Proje</th><th>Diller</th><th>Framework</th><th>Test Aracı</th><th>Spec Dosyası</th><th>Kaynak / Test</th></tr></thead>
         <tbody>
           ${repos
             .map(
@@ -283,17 +267,42 @@ function renderGates(state) {
   }).join('');
 }
 
+function buildModelOptionsHtml(catalog, selectedModel) {
+  const go = catalog?.opencode_go ?? ['opencode-go/deepseek-v4.1-flash-fast'];
+  const free = catalog?.opencode_free ?? [];
+  const oai = catalog?.openai_oauth ?? [];
+
+  const opt = (m) => `<option value="${esc(m)}" ${m === selectedModel ? 'selected' : ''}>${esc(m)}</option>`;
+  const groups = [];
+  if (go.length) groups.push(`<optgroup label="OpenCode Go (${go.length})">${go.map(opt).join('')}</optgroup>`);
+  if (free.length) groups.push(`<optgroup label="OpenCode Ücretsiz (${free.length})">${free.map(opt).join('')}</optgroup>`);
+  if (oai.length) groups.push(`<optgroup label="OpenCode OpenAI OAuth (${oai.length})">${oai.map(opt).join('')}</optgroup>`);
+  if (selectedModel && !go.includes(selectedModel) && !free.includes(selectedModel) && !oai.includes(selectedModel)) {
+    groups.unshift(`<optgroup label="Seçili / Özel Model">${opt(selectedModel)}</optgroup>`);
+  }
+  return groups.join('');
+}
+
 function renderTeam(state) {
   const bindings = state.provider_bindings ?? [];
-  const leadBind = bindings.find((b) => b.role_id === 'lead');
+  const byRole = new Map(bindings.map((b) => [b.role_id, b]));
+  const catalog = state.model_catalog ?? { opencode_go: state.opencode_go_models ?? [], opencode_free: [], openai_oauth: [], all: [] };
+  const totalModels = (catalog.all ?? []).length || (catalog.opencode_go ?? []).length;
+
+  document.getElementById('model-count-label').textContent =
+    `${totalModels} canlı model yüklü (${catalog.fetched_live ? 'canlı OpenCode listesi' : 'varsayılan liste'}) · Her rol bağımsız seçilebilir`;
+
+  const leadBind = byRole.get('lead');
   if (leadBind) {
-    document.getElementById('lead-active-model').textContent = `${PROVIDER_LABELS[leadBind.provider] ?? leadBind.provider} · ${leadBind.model.replace('opencode-go/', '')}`;
+    document.getElementById('lead-active-model').textContent =
+      `${PROVIDER_LABELS[leadBind.provider] ?? leadBind.provider} · ${leadBind.model.replace('opencode-go/', '')}`;
   }
 
+  // Room messages
   const feed = document.getElementById('room-messages');
   const msgs = state.messages ?? [];
   feed.innerHTML = !msgs.length
-    ? '<p class="muted">Oda henüz sessiz. Alttan LEAD asistanına soru sorabilir veya yönlendirme yapabilirsin.</p>'
+    ? '<p class="muted">Oda henüz sessiz. Üst kutudan veya alttan LEAD asistanına yazabilirsin.</p>'
     : msgs
         .map(
           (m) => `
@@ -302,28 +311,65 @@ function renderTeam(state) {
           <strong class="mono">${esc(m.sender_role)}</strong>
           <span class="muted">→</span>
           <span class="mono">${esc(m.target_role)}</span>
-          <span class="badge ${m.mode === 'decision' ? 'badge-ok' : m.mode === 'answer' ? 'badge-info' : 'badge-warn'}">${esc(m.mode)}</span>
+          <span class="badge ${m.mode === 'decision' ? 'badge-ok' : m.mode === 'answer' ? 'badge-info' : m.mode === 'handoff' ? 'badge-ok' : 'badge-warn'}">${esc(m.mode)}</span>
         </div>
         <div>${esc(m.body)}</div>
       </div>`
         )
         .join('');
+  feed.scrollTop = feed.scrollHeight;
 
-  document.getElementById('bindings-list').innerHTML = bindings
-    .map(
-      (b) => `
-    <div class="item-row">
-      <strong class="mono">${esc(b.role_id)}</strong>
-      <span class="badge badge-info">${esc(PROVIDER_LABELS[b.provider] ?? b.provider)} · ${esc(b.model.replace('opencode-go/', ''))}</span>
-    </div>`
-    )
-    .join('');
+  // Individual inline provider + model cards for LEAD and EVERY sub-agent
+  const container = document.getElementById('role-cards-container');
+  const renderCard = (meta) => {
+    const b = byRole.get(meta.id) ?? { provider: 'opencode-go', model: 'opencode-go/deepseek-v4.1-flash-fast' };
+    const isCustomInput = b.provider !== 'opencode-go';
+    const providerOptions = [
+      ['opencode-go', 'OpenCode Go'],
+      ['codex-cli', 'OpenAI Codex'],
+      ['claude-cli', 'Claude Code'],
+      ['direct-api', 'Özel Model ID'],
+    ]
+      .map(([val, lbl]) => `<option value="${val}" ${b.provider === val ? 'selected' : ''}>${lbl}</option>`)
+      .join('');
+
+    return `
+      <div class="role-card ${meta.isLead ? 'is-lead' : ''}" data-role-card="${meta.id}">
+        <div class="role-card-head">
+          <strong>${esc(meta.title)}</strong>
+          <span class="badge badge-info">${esc(PROVIDER_LABELS[b.provider] ?? b.provider)} · ${esc(b.model.replace('opencode-go/', ''))}</span>
+        </div>
+        <div class="role-controls">
+          <select class="role-provider-select" data-role="${meta.id}" aria-label="${esc(meta.title)} sağlayıcı">
+            ${providerOptions}
+          </select>
+          <select class="role-model-select ${isCustomInput ? 'hidden' : ''}" data-role="${meta.id}" aria-label="${esc(meta.title)} model">
+            ${buildModelOptionsHtml(catalog, b.model)}
+          </select>
+          <input class="role-model-input ${isCustomInput ? '' : 'hidden'}" data-role="${meta.id}" type="text" value="${esc(b.model)}" placeholder="Örn. opencode-go/deepseek-v5 veya codex-default" aria-label="${esc(meta.title)} özel model" />
+          <div class="role-btn-group">
+            <button type="button" class="btn btn-sm btn-primary role-save-btn" data-role="${meta.id}">Kaydet</button>
+            ${meta.isLead ? '' : `<button type="button" class="btn btn-sm btn-ok role-dispatch-btn" data-role="${meta.id}">Çağır</button>`}
+          </div>
+        </div>
+      </div>
+    `;
+  };
+
+  const leadMeta = ROLE_META.filter((r) => r.isLead);
+  const subMeta = ROLE_META.filter((r) => !r.isLead);
+  container.innerHTML = `
+    <div class="role-section-label">Orkestratör (LEAD)</div>
+    ${leadMeta.map(renderCard).join('')}
+    <div class="role-section-label">Alt Ajanlar (Her biri farklı modelle çalışabilir ve çağrılabilir)</div>
+    ${subMeta.map(renderCard).join('')}
+  `;
 }
 
 function renderResults(state) {
   const gaps = state.graph?.cross_boundary_gaps ?? [];
   document.getElementById('gaps-table-wrap').innerHTML = !gaps.length
-    ? '<p class="muted">Çapraz sınır boşluğu tespit edilmedi. Birden fazla servis reposu (örn. billing + auth) bağladığında ortak DB/event/API boşlukları burada listelenir.</p>'
+    ? '<p class="muted">Çapraz sınır boşluğu tespit edilmedi. Birden fazla servis reposu bağladığında ortak DB/event/API boşlukları burada listelenir.</p>'
     : `
       <table>
         <thead><tr><th>Önem</th><th>Ortak Sınır</th><th>Yazan Servis</th><th>Okuyan Servis</th><th>Açıklama</th></tr></thead>
@@ -452,7 +498,7 @@ function renderAll() {
   renderTechDrawer(currentState);
 }
 
-// Stepper navigation & guide CTA buttons
+// Navigation
 document.querySelectorAll('.step-tab').forEach((btn) => {
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
@@ -460,8 +506,6 @@ document.getElementById('next-action-banner').addEventListener('click', (ev) => 
   if (ev.target.id === 'goto-step2-btn') switchTab('gates');
   if (ev.target.id === 'goto-step3-btn') switchTab('team');
 });
-
-// Tech drawer & theme toggles
 document.getElementById('tech-drawer-toggle').addEventListener('click', () => {
   const drawer = document.getElementById('tech-drawer');
   drawer.classList.toggle('hidden');
@@ -470,8 +514,6 @@ document.getElementById('tech-drawer-toggle').addEventListener('click', () => {
 document.getElementById('theme-toggle').addEventListener('click', () => {
   document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
 });
-
-// Graph filter chips
 document.querySelectorAll('.chip').forEach((chip) => {
   chip.addEventListener('click', () => {
     activeLayer = chip.dataset.layer;
@@ -480,31 +522,46 @@ document.querySelectorAll('.chip').forEach((chip) => {
   });
 });
 
-// Provider dropdown switches between OpenCode Go model list vs custom input
-document.getElementById('hs-provider').addEventListener('change', updateProviderModelInputVisibility);
-
-// Scan form
-document.getElementById('scan-form').addEventListener('submit', async (ev) => {
+// Universal Top-Bar Command Form (accepts natural language for LEAD OR repo directory paths!)
+document.getElementById('command-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
-  const raw = document.getElementById('repo-paths-input').value.trim();
-  if (!raw) return;
-  const repoPaths = raw.split(',').map((s) => s.trim()).filter(Boolean);
-  const btn = document.getElementById('scan-submit-btn');
+  const inputEl = document.getElementById('command-input');
+  const btn = document.getElementById('command-submit-btn');
+  const text = inputEl.value.trim();
+  if (!text) return;
+
+  const invokeLead = document.getElementById('invoke-lead-checkbox').checked;
   btn.disabled = true;
+  btn.textContent = 'İşleniyor...';
   try {
-    const res = await fetch('/api/scan', {
+    const res = await fetch('/api/command', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repo_paths: repoPaths }),
+      body: JSON.stringify({ input: text, invoke_lead: invokeLead }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Tarama hatası');
-    showToast(`Tarama bitti: ${data.discovery.drift.spec_files_scanned.length} spec dosyası, ${data.graph.summary.spec_rules} kural bulundu.`);
+    if (!res.ok) throw new Error(data.error || 'İşlem başarısız');
+
+    inputEl.value = '';
+    if (data.navigate_to) switchTab(data.navigate_to);
+
+    if (data.kind === 'direct_repo_paths') {
+      showToast(`Tarama tamamlandı: ${data.discovery.repos.length} repo, ${data.graph.summary.spec_rules} kural bulundu.`);
+    } else if (data.lead_reply) {
+      showToast(
+        data.lead_reply.ok
+          ? `LEAD (${data.lead_reply.model.replace('opencode-go/', '')}) yanıtladı (${(data.lead_reply.duration_ms / 1000).toFixed(1)} sn).`
+          : `Mesaj odaya düştü; LEAD yanıt hatası: ${data.lead_reply.error ?? 'hata'}`
+      );
+    } else {
+      showToast('Mesajın LEAD sohbetine iletildi.');
+    }
     await fetchState();
   } catch (err) {
     showToast(`Hata: ${err.message}`);
   } finally {
     btn.disabled = false;
+    btn.textContent = "LEAD'e İlet / Tara";
   }
 });
 
@@ -529,7 +586,7 @@ document.getElementById('gates-list').addEventListener('click', async (ev) => {
   }
 });
 
-// LEAD live chat
+// LEAD live chat form
 document.getElementById('lead-message-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const input = document.getElementById('lead-msg-input');
@@ -538,7 +595,7 @@ document.getElementById('lead-message-form').addEventListener('submit', async (e
   const body = input.value.trim();
   if (!body) return;
   sendBtn.disabled = true;
-  sendBtn.textContent = invokeLead ? 'LEAD Yanıtlıyor...' : 'Gönderiliyor...';
+  sendBtn.textContent = invokeLead ? 'LEAD Çalışıyor...' : 'Gönderiliyor...';
   try {
     const res = await fetch('/api/room/message', {
       method: 'POST',
@@ -552,7 +609,7 @@ document.getElementById('lead-message-form').addEventListener('submit', async (e
       showToast(
         data.lead_reply.ok
           ? `LEAD (${data.lead_reply.model.replace('opencode-go/', '')}) ${(data.lead_reply.duration_ms / 1000).toFixed(1)} sn içinde yanıtladı.`
-          : `LEAD yanıt hatası: ${data.lead_reply.error ?? 'bilinmeyen hata'}`
+          : `LEAD hatası: ${data.lead_reply.error ?? 'bilinmeyen hata'}`
       );
     } else {
       showToast('Mesaj odaya kaydedildi.');
@@ -566,27 +623,101 @@ document.getElementById('lead-message-form').addEventListener('submit', async (e
   }
 });
 
-// Hot-Swap form
-document.getElementById('hotswap-form').addEventListener('submit', async (ev) => {
-  ev.preventDefault();
-  const role_id = document.getElementById('hs-role').value;
-  const provider = document.getElementById('hs-provider').value;
-  const model =
-    provider === 'opencode-go'
-      ? document.getElementById('hs-model-select').value
-      : document.getElementById('hs-model-input').value.trim() || 'default';
-  const res = await fetch('/api/hot-swap', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ role_id, provider, model }),
-  });
-  const data = await res.json();
-  if (res.ok) {
-    const box = document.getElementById('capsule-preview');
-    box.textContent = data.capsule_prompt;
-    box.classList.remove('hidden');
-    showToast(`${role_id} artık ${PROVIDER_LABELS[provider] ?? provider} (${model.replace('opencode-go/', '')}) ile çalışıyor.`);
-    await fetchState();
+// Refresh live models from OpenCode CLI
+document.getElementById('refresh-models-btn').addEventListener('click', async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  btn.textContent = 'Yenileniyor...';
+  try {
+    const res = await fetch('/api/providers/refresh', { method: 'POST' });
+    const data = await res.json();
+    if (res.ok) {
+      showToast(`Model listesi yenilendi: ${data.model_catalog.all.length} model algılandı.`);
+      await fetchState();
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Modelleri Yenile';
+  }
+});
+
+// Per-role inline provider toggle, Hot-Swap save, and 1-click sub-agent Dispatch
+document.getElementById('role-cards-container').addEventListener('change', (ev) => {
+  const provSel = ev.target.closest('.role-provider-select');
+  if (!provSel) return;
+  const card = provSel.closest('.role-card');
+  const modelSel = card.querySelector('.role-model-select');
+  const modelInp = card.querySelector('.role-model-input');
+  const isOpenCode = provSel.value === 'opencode-go';
+  modelSel.classList.toggle('hidden', !isOpenCode);
+  modelInp.classList.toggle('hidden', isOpenCode);
+  if (!isOpenCode) {
+    if (provSel.value === 'codex-cli') modelInp.value = 'codex-default';
+    else if (provSel.value === 'claude-cli') modelInp.value = 'claude-default';
+    else modelInp.value = 'opencode-go/deepseek-v4-pro';
+  }
+});
+
+document.getElementById('role-cards-container').addEventListener('click', async (ev) => {
+  const saveBtn = ev.target.closest('.role-save-btn');
+  if (saveBtn) {
+    const roleId = saveBtn.dataset.role;
+    const card = saveBtn.closest('.role-card');
+    const provider = card.querySelector('.role-provider-select').value;
+    const model =
+      provider === 'opencode-go'
+        ? card.querySelector('.role-model-select').value
+        : card.querySelector('.role-model-input').value.trim() || 'default';
+
+    saveBtn.disabled = true;
+    try {
+      const res = await fetch('/api/hot-swap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role_id: roleId, provider, model }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        const box = document.getElementById('capsule-preview');
+        box.textContent = data.capsule_prompt;
+        box.classList.remove('hidden');
+        showToast(`Hot-Swap: ${roleId} → ${PROVIDER_LABELS[provider] ?? provider} (${model.replace('opencode-go/', '')})`);
+        await fetchState();
+      }
+    } finally {
+      saveBtn.disabled = false;
+    }
+    return;
+  }
+
+  const dispatchBtn = ev.target.closest('.role-dispatch-btn');
+  if (dispatchBtn) {
+    const roleId = dispatchBtn.dataset.role;
+    const meta = ROLE_META.find((r) => r.id === roleId);
+    const brief = window.prompt(`${meta?.title ?? roleId} ajanına verilecek görev:`, meta?.defaultBrief ?? '');
+    if (!brief || !brief.trim()) return;
+
+    dispatchBtn.disabled = true;
+    dispatchBtn.textContent = 'Çalışıyor...';
+    try {
+      const res = await fetch('/api/orchestrator/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target_role: roleId, brief: brief.trim() }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        showToast(
+          data.ok
+            ? `${roleId} (${data.model.replace('opencode-go/', '')}) görevini ${(data.duration_ms / 1000).toFixed(1)} sn içinde tamamlayıp odaya yazdı.`
+            : `${roleId} hatası: ${data.error ?? 'bilinmeyen hata'}`
+        );
+        await fetchState();
+      }
+    } finally {
+      dispatchBtn.disabled = false;
+      dispatchBtn.textContent = 'Çağır';
+    }
   }
 });
 
@@ -603,5 +734,4 @@ evtSource.onopen = () => {
   sseBadge.innerHTML = '<span class="dot" aria-hidden="true"></span> Canlı';
 };
 
-updateProviderModelInputVisibility();
 fetchState();

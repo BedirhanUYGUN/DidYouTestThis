@@ -19,19 +19,16 @@
       </div>
     </div>
 
-    <form id="scan-form" class="scan-form" aria-label="Proje veya çoklu repo tarama">
-      <label class="sr-only" for="repo-paths-input">Proje klasör yolları (çoklu repo için virgülle ayırın)</label>
+    <form id="command-form" class="scan-form" aria-label="LEAD sohbet komutu veya proje yolu">
+      <label class="sr-only" for="command-input">LEAD'e talimat yazın veya proje klasör yolu girin</label>
       <input
-        id="repo-paths-input"
+        id="command-input"
         type="text"
-        placeholder="Proje klasör yolu (birden fazla repo için virgülle ayırın)..."
+        placeholder="LEAD'e sor veya klasör yolu gir (örn. 'docs/ içine bakar mısın?' veya C:\projem)..."
         autocomplete="off"
       />
-      <button type="submit" class="btn btn-primary" id="scan-submit-btn">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <circle cx="11" cy="11" r="7" /><path d="M21 21l-4.35-4.35" />
-        </svg>
-        Projeyi Tara
+      <button type="submit" class="btn btn-primary" id="command-submit-btn">
+        LEAD'e İlet / Tara
       </button>
     </form>
 
@@ -39,12 +36,8 @@
       <span id="sse-badge" class="status-pill status-ok" role="status" aria-live="polite">
         <span class="dot" aria-hidden="true"></span> Canlı
       </span>
-      <button id="tech-drawer-toggle" type="button" class="btn btn-ghost">
-        Teknik Detaylar
-      </button>
-      <button id="theme-toggle" type="button" class="btn btn-ghost" aria-label="Tema değiştir">
-        Tema
-      </button>
+      <button id="tech-drawer-toggle" type="button" class="btn btn-ghost">Teknik Detaylar</button>
+      <button id="theme-toggle" type="button" class="btn btn-ghost" aria-label="Tema değiştir">Tema</button>
     </div>
   </header>
 
@@ -62,7 +55,7 @@
     </button>
     <button class="step-tab" role="tab" aria-selected="false" data-tab="team">
       <span class="step-num">3</span>
-      <span>Ekip &amp; OpenCode Go</span>
+      <span>Ekip &amp; Modeller</span>
     </button>
     <button class="step-tab" role="tab" aria-selected="false" data-tab="results">
       <span class="step-num">4</span>
@@ -116,7 +109,7 @@
       </article>
     </section>
 
-    <!-- STEP 3: TEAM, OPENCODE GO & LIVE LEAD CHAT -->
+    <!-- STEP 3: LIVE LEAD CHAT + PER-ROLE PROVIDER/MODEL CARDS & SUB-AGENT DISPATCH -->
     <section id="panel-team" class="panel" role="tabpanel" hidden>
       <div class="room-layout">
         <article class="card">
@@ -127,62 +120,32 @@
           <div id="room-messages" class="room-feed"></div>
           <form id="lead-message-form" class="chat-form" aria-label="LEAD asistanına mesaj gönder">
             <div class="chat-compose">
-              <label class="sr-only" for="lead-msg-input">LEAD'e mesaj veya spec klasör yolu yazın</label>
+              <label class="sr-only" for="lead-msg-input">LEAD'e mesaj veya talimat yazın</label>
               <input
                 id="lead-msg-input"
                 type="text"
-                placeholder="LEAD'e yazın (örn. Spec klasörü ./docs içinde, eksikleri özetle)..."
+                placeholder="LEAD'e yazın (örn. 'docs/ altını incele ve spec-analyst ajanını çağır')..."
                 required
               />
               <button type="submit" class="btn btn-primary" id="lead-send-btn">Gönder</button>
             </div>
             <label class="checkbox-row">
               <input type="checkbox" id="invoke-lead-checkbox" checked />
-              <span>LEAD seçili sağlayıcıyla (<strong>OpenCode Go / Codex</strong>) canlı yanıt versin</span>
+              <span>LEAD seçili modeliyle canlı yanıt versin (gerekirse alt ajan çağırabilir)</span>
             </label>
           </form>
         </article>
 
         <article class="card">
           <div class="card-head">
-            <h2>Ekip Sağlayıcı &amp; Model Seçimi (Hot-Swap)</h2>
-            <span class="muted">Görev ortasında bile bağlam kaybı olmaz</span>
+            <div>
+              <h2>LEAD &amp; Alt Ajan Modelleri (Hot-Swap)</h2>
+              <span id="model-count-label" class="muted">Modeller yükleniyor...</span>
+            </div>
+            <button type="button" id="refresh-models-btn" class="btn btn-sm">Modelleri Yenile</button>
           </div>
-          <form id="hotswap-form" class="hotswap-form" aria-label="Ajan sağlayıcı ve model değiştir">
-            <div class="field">
-              <label for="hs-role">Ajan Rolü</label>
-              <select id="hs-role">
-                <option value="lead">LEAD — Kullanıcı Asistanı &amp; Orkestratör</option>
-                <option value="spec-analyst">Spec Analisti — İş Kuralları &amp; Use Case</option>
-                <option value="graph-analyst">Sınır Analisti — Servis &amp; DB İlişkileri</option>
-                <option value="suite-auditor">Test Denetçisi — Mevcut Test &amp; CI Sağlığı</option>
-                <option value="gen-unit">Test Üretici (Birim &amp; İş Kuralı)</option>
-                <option value="gen-integration">Test Üretici (Entegrasyon &amp; DB Sınırı)</option>
-                <option value="gen-e2e">Test Üretici (E2E Web / Mobil)</option>
-                <option value="test-optimizer">Test Optimizasyoncusu — Hız &amp; Kalite</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="hs-provider">Sağlayıcı</label>
-              <select id="hs-provider">
-                <option value="opencode-go" selected>OpenCode Go (Önerilen · Kurulu)</option>
-                <option value="codex-cli">OpenAI Codex CLI</option>
-                <option value="claude-cli">Claude Code CLI</option>
-                <option value="direct-api">Doğrudan API / Lokal Model</option>
-              </select>
-            </div>
-            <div class="field" id="hs-model-select-wrap">
-              <label for="hs-model-select">OpenCode Go Modeli</label>
-              <select id="hs-model-select"></select>
-            </div>
-            <div class="field hidden" id="hs-model-custom-wrap">
-              <label for="hs-model-input">Model Adı</label>
-              <input id="hs-model-input" type="text" placeholder="Örn. codex-default veya model adı" />
-            </div>
-            <button type="submit" class="btn btn-primary">Seçili Rolü Güncelle (Hot-Swap)</button>
-          </form>
 
-          <div id="bindings-list" class="stack mt-16"></div>
+          <div id="role-cards-container" class="stack"></div>
           <div id="capsule-preview" class="capsule-box hidden"></div>
         </article>
       </div>

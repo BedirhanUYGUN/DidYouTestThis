@@ -71,7 +71,31 @@ test('CLI + Web UI Server: Serves HTML/CSS/JS, runs multi-repo /api/scan, approv
     assert.equal(swapData.ok, true);
     assert.match(swapData.capsule_prompt, /HANDOFF CAPSULE FOR ROLE: gen-integration/);
 
-    // 5. POST /api/room/message posts user instruction to LEAD
+    // 5. POST /api/command handles natural language ("docs/ içine bakar mısın?") -> routes to LEAD chat, NO error!
+    const cmdRes = await fetch(`${srv.url}/api/command`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input: 'docs/ içine bakar mısın?', invoke_lead: false }),
+    });
+    assert.equal(cmdRes.status, 200);
+    const cmdData = (await cmdRes.json()) as { ok: boolean; kind: string; navigate_to: string; referenced_subpaths: string[] };
+    assert.equal(cmdData.ok, true);
+    assert.equal(cmdData.kind, 'lead_instruction');
+    assert.equal(cmdData.navigate_to, 'team');
+    assert.deepEqual(cmdData.referenced_subpaths, ['docs']);
+
+    // 5b. POST /api/orchestrator/dispatch dispatches sub-agent on its own bound model
+    const dispRes = await fetch(`${srv.url}/api/orchestrator/dispatch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_role: 'gen-integration', brief: 'Çapraz boşluğu incele', dry_run: true }),
+    });
+    assert.equal(dispRes.status, 200);
+    const dispData = (await dispRes.json()) as { ok: boolean; model: string };
+    assert.equal(dispData.ok, true);
+    assert.equal(dispData.model, 'opencode-go/claude-haiku-5-5');
+
+    // 5c. POST /api/room/message posts user instruction to LEAD
     const msgRes = await fetch(`${srv.url}/api/room/message`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
